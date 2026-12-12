@@ -1994,6 +1994,16 @@ class CommandTests(unittest.TestCase):
         self.assertTrue(all(result["history_verified"] is False for result in results))
         self.assertEqual([result["requested"] for result in results], ["undo", "redo"])
 
+    def test_compact_modes_keep_fidelity_but_not_static_undo_note(self):
+        for mode in ("errors", "summary", "full"):
+            for pressure in (1, .5):
+                stroke = {"action": "stroke", "params": {"points": [[10, 10], [18, 10]], "pressure": pressure}}
+                command = commands.prepare({"action": "batch", "params": {"commands": [stroke] * 2, "result_mode": mode}})
+                reply = command.response(self.executor.execute(command))
+                warnings = reply.get("warnings", [])
+                self.assertEqual(commands.UNDO_STEPS_NOTE in warnings, mode == "full")
+                self.assertEqual(len(warnings), int(mode == "full") + int(pressure < 1))
+
     def test_new_canvas_background_written_before_attachment(self):
         result = self.run_command("new_canvas", width=8, height=8, background="#80ff0000")
 
@@ -2002,6 +2012,9 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(document.events[0][0], "detached_write")
         self.assertEqual(document.events[1][0], "attach")
         self.assertEqual(document.nodes[0].pixels[:4], bytes([0, 0, 255, 128]))
+        self.assertEqual([n.name() for n in document.root.childNodes()], ["Background", "paint"])
+        self.assertIs(document.activeNode(), document.root.childNodes()[1])
+        self.assertFalse(document.activeNode().pixels)
         self.assertEqual(document.profile, STANDARD_SRGB)
 
     def test_new_canvas_rejects_unavailable_standard_srgb_before_creation(self):

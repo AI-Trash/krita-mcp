@@ -1,7 +1,7 @@
 """Compact HTTP results without losing queries, warnings or partial failure information."""
 from __future__ import annotations
 
-from .commands import Action, PAINT
+from .commands import Action, PAINT, UNDO_STEPS_NOTE
 
 
 def compact_layers(result):
@@ -36,7 +36,7 @@ def summarize(command, result):
     for key in ("_png", "preview_size", "preview_error", "retry_safe", "outcome_uncertain", "execution_started"):
         if key in result:
             reply[key] = result[key]
-    warnings = list(result.get("warnings", ()))
+    warnings = [note for note in result.get("warnings", ()) if note != UNDO_STEPS_NOTE]
     if command.is_batch:
         reply["completed"] = result["completed_count"]
         if "active_layer_id" in result:
@@ -48,7 +48,7 @@ def summarize(command, result):
         for index, (child, value) in enumerate(zip(command.children, result["results"])):
             for key in ("fidelity_warning", "undo_steps_note"):
                 note = value.get(key)
-                if note and note not in warnings:
+                if note and note != UNDO_STEPS_NOTE and note not in warnings:
                     warnings.append(note)
             if not keep:
                 continue

@@ -989,12 +989,20 @@ class CommandExecutor:
                 document = self.app.createDocument(params["width"], params["height"], params["name"], "RGBA", "U8", SRGB_PROFILE, 120.0)
                 if document is None:
                     raise CommandError("Could not create document")
-                layer = document.createNode("paint", "paintlayer")
+                root = document.rootNode()
+                initial = root.childNodes()
+                background = document.createNode("Background", "paintlayer")
                 red, green, blue, alpha = color(params["background"]).getRgb()
-                if not layer.setPixelData(bytes((blue, green, red, alpha)) * (params["width"] * params["height"]), 0, 0, params["width"], params["height"]):
+                if alpha and not background.setPixelData(bytes((blue, green, red, alpha)) * (params["width"] * params["height"]), 0, 0, params["width"], params["height"]):
                     raise CommandError("Detached background write failed")
-                if not document.rootNode().addChildNode(layer, None):
+                if not root.addChildNode(background, None):
                     raise CommandError("Background attachment failed")
+                layer = document.createNode("paint", "paintlayer")
+                if not root.addChildNode(layer, background):
+                    raise CommandError("Paint layer attachment failed")
+                for default in initial:
+                    if not default.remove():
+                        raise CommandError("Could not remove initial canvas layer")
                 document.setActiveNode(layer)
                 view = window.addView(document)
                 if self.batch_context is not None:

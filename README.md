@@ -103,7 +103,7 @@ For Claude Desktop or another stdio MCP client, pass the absolute executable pat
 
 The server communicates with the plugin using `POST /` and
 `{"action": "stroke", "params": {...}}`. `GET /health` and `GET /info` report
-plugin health/version and capabilities; the current base plugin version is `0.6.0`.
+plugin health/version and capabilities; the current base plugin version is `0.6.1`.
 The HTTP bridge rejects every request carrying an `Origin` header and requires
 `Content-Type: application/json` for command POSTs. Browser access is not supported.
 These restrictions do not authenticate callers: local processes remain
@@ -135,7 +135,7 @@ views of other documents are allowed.
 | Tool | Parameters / Behavior |
 |------|-----------------------|
 | `krita_health` | Check plugin connectivity |
-| `krita_new_canvas` | `width=800, height=600, name='New Canvas', background='#1a1a2e'` |
+| `krita_new_canvas` | `width=800, height=600, name='New Canvas', background='#1a1a2e'`; color only on Background, transparent paint layer active |
 | `krita_set_color` | `color`: set foreground |
 | `krita_set_brush` | `preset, exact_match, size, opacity, flow, rotation, eraser`: change native settings |
 | `krita_stroke` | `points or paths, pressure=1, size=None, color=None, opacity=None, smooth=True, curve=None, taper_start=0, taper_end=0, preserve_alpha=False` |
@@ -226,6 +226,7 @@ returns a 200×200 image of the work area:
   `errors` omits successful batch data. `full` includes diagnostics. For a failing
   batch, `failed` is zero-based. Counts and indexes refer to **expanded paths**,
   including inside batches. The failing command may itself have drawn partially.
+- Summary and errors omit the fixed undo estimate note, not fidelity warnings.
 - Pass output options only to the outer call. Paint calls and batches send no
   image by default. Request `preview:"canvas"`, `"layer"` (active layer at the
   end, or the temporary target on a single stroke), or `{region:[x,y,w,h],
@@ -433,7 +434,7 @@ Batch action names **omit** `krita_` and each entry includes `params`:
 
 ## Versioning and Releases
 
-The root [`version`](version) file holds a single-line stable SemVer base (`0.6.0`,
+The root [`version`](version) file holds a single-line stable SemVer base (`0.6.1`,
 without a `v` prefix or prerelease/build suffix). The development
 [snapshot prerelease](https://github.com/AI-Trash/krita-mcp/releases/tag/snapshot)
 has been published; stable release publication is still pending.
