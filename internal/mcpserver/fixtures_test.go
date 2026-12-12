@@ -19,6 +19,11 @@ import (
 )
 
 var toolArguments = map[string]json.RawMessage{
+	"preview_brush":     json.RawMessage(`{"preset":"Basic","size":8.5,"flow":0.5,"rotation":45,"eraser":false,"exact_match":true}`),
+	"create_group":      json.RawMessage(`{"name":"Hair","parent_id":"root"}`),
+	"move_layer":        json.RawMessage(`{"layer_id":"layer-1","parent_id":"root","above_id":"layer-2"}`),
+	"duplicate_layer":   json.RawMessage(`{"layer_id":"layer-1"}`),
+	"ungroup":           json.RawMessage(`{"layer_id":"group-1"}`),
 	"get_canvas_region": json.RawMessage(`{"x":8,"y":16,"width":64,"height":32,"layer_id":"layer-1"}`),
 	"health":            json.RawMessage(`{}`), "new_canvas": json.RawMessage(`{}`),
 	"set_color": json.RawMessage(`{"color":"#123456"}`), "set_brush": json.RawMessage(`{"preset":"Basic","size":20,"opacity":0.8}`),

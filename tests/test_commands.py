@@ -117,6 +117,7 @@ class ViewDouble:
         self.foreground = QColor("blue")
         self.size = 12
         self.opacity = .6
+        self.flow, self.rotation, self.eraser = 1, 0, False
         self.preset = SimpleNamespace(name=lambda: "Basic")
 
     def foregroundColor(self):
@@ -139,6 +140,24 @@ class ViewDouble:
 
     def setPaintingOpacity(self, value):
         self.opacity = value
+
+    def paintingFlow(self):
+        return self.flow
+
+    def setPaintingFlow(self, value):
+        self.flow = value
+
+    def brushRotation(self):
+        return self.rotation
+
+    def setBrushRotation(self, value):
+        self.rotation = value
+
+    def eraserMode(self):
+        return self.eraser
+
+    def setEraserMode(self, value):
+        self.eraser = value
 
     def currentBrushPreset(self):
         return self.preset
@@ -190,6 +209,12 @@ class NodeDouble:
 
     def childNodes(self):
         return list(self.children)
+
+    def duplicate(self):
+        copy = self.document.createNode(self.label, self.kind)
+        for child in self.children:
+            copy.addChildNode(child.duplicate(), None)
+        return copy
 
     def addChildNode(self, node, above):
         if node.parent is not None:
@@ -368,6 +393,9 @@ class DocumentDouble:
 
     def rootNode(self):
         return self.root
+
+    def createGroupLayer(self, name):
+        return self.createNode(name, "grouplayer")
 
     def createNode(self, name, kind):
         node = NodeDouble(self, name, f"new-{len(self.nodes)}", kind)
@@ -1613,6 +1641,29 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(result["status"], "ok")
                 self.assertEqual(self.node.calls[-1][2:4], ("ForegroundColor", "None"))
 
+    def test_nested_group_order_copy_and_ungroup_preserve_children(self):
+        outer = self.run_command("create_group")["layer_id"]
+        inner = self.run_command("create_group", parent_id=outer)["layer_id"]
+        first = self.run_command("create_layer", parent_id=inner)["layer_id"]
+        last = self.run_command("create_layer", above_id=first)["layer_id"]
+        self.run_command("move_layer", layer_id="target", parent_id=inner, above_id=first)
+        copy = self.run_command("duplicate_layer", layer_id=outer, name="Copy")["layer_id"]
+        self.assertNotEqual(outer, copy)
+        self.assertEqual(len(self.document.root.children[-1].children[0].children), 3)
+        lifted = self.run_command("ungroup", layer_id=inner)
+        self.assertEqual(lifted["child_ids"], [first, "target", last])
+        self.assertEqual(lifted["active_layer_id"], last)
+        self.assertEqual([n.uid for n in self.document.root.children[0].children], lifted["child_ids"])
+
+    def test_invalid_moves_leave_tree_unchanged(self):
+        outer = self.run_command("create_group")["layer_id"]
+        inner = self.run_command("create_group", parent_id=outer)["layer_id"]
+        before = self.run_command("list_layers")
+        for parent, above in [(inner, None), (outer, None), ("target", None), ("root", inner)]:
+            result = self.run_command("move_layer", layer_id=outer, parent_id=parent, above_id=above)
+            self.assertIn("error", result)
+            self.assertEqual(self.run_command("list_layers"), before)
+
     def test_layers_preserve_ids_and_properties(self):
         created = self.run_command("create_layer", name="Overlay", blending_mode="overlay")
         layer_id = created["layer_id"]
@@ -1841,6 +1892,18 @@ class CommandTests(unittest.TestCase):
                     self.assertEqual(other.calls, [])
                     if change == "layer":
                         self.assertIs(self.document.active, other)
+
+    def test_temporary_brush_restored_after_paint_failure(self):
+        before = self.run_command("set_brush", size=2.5, flow=.4, rotation=23, eraser=True)
+        self.assertEqual((before["size"], before["flow"], before["rotation"], before["eraser"]), (2.5, .4, 23, True))
+        self.node.fail_paint = True
+        result = self.run_command("stroke", points=[[0, 0], [1, 1]], preset="Basic", exact_match=True,
+                                  size=7, rotation=90, flow=0, eraser=False)
+        self.assertIn("error", result)
+        self.assertEqual(self.run_command("get_current_brush"), before)
+        self.assertIn("error", self.run_command("set_brush", preset="Bas", exact_match=True))
+        for field in ({"flow": 2}, {"rotation": 361}, {"eraser": 1}, {"exact_match": "false"}):
+            self.assertIn("error", self.run_command("set_brush", **field))
 
     def test_get_current_brush_and_persistent_opacity(self):
         self.run_command("set_brush", size=33, opacity=.25)

@@ -26,6 +26,14 @@ var (
 )
 
 func makeContracts() map[string]*Schema {
+	brush := map[string]*Schema{
+		"preset": nullable(nonempty), "size": nullable(positive), "opacity": nullable(unit),
+		"flow": nullable(unit), "rotation": {Type: "number", Minimum: pointer(-360.0), Maximum: pointer(360.0)},
+		"eraser": flag, "exact_match": flag,
+	}
+	preview := maps.Clone(brush)
+	preview["filename"] = defaulted(nonempty, `"brush.png"`)
+	preview["color"] = nullable(color)
 	gradient := maps.Clone(polygonFields)
 	gradient["color"] = color
 	gradient["gradient_end_color"] = color
@@ -38,9 +46,11 @@ func makeContracts() map[string]*Schema {
 			"name": defaulted(text, `"New Canvas"`), "background": defaulted(color, `"#1a1a2e"`),
 		}),
 		"set_color": object(map[string]*Schema{"color": color}, "color"),
-		"set_brush": object(map[string]*Schema{"preset": nullable(nonempty), "size": nullable(positiveInt), "opacity": nullable(unit)}),
+		"set_brush": object(brush), "preview_brush": object(preview),
 		"stroke": object(map[string]*Schema{
 			"points": strokePoints, "pressure": defaulted(unit, "1.0"), "size": nullable(positive),
+			"preset": brush["preset"], "flow": brush["flow"], "rotation": brush["rotation"],
+			"eraser": flag, "exact_match": flag,
 			"color": nullable(color), "opacity": nullable(unit), "smooth": defaulted(flag, "true"),
 			"curve": nullable(enumeration("linear", "bezier")), "taper_start": defaulted(unit, "0.0"),
 			"taper_end": defaulted(unit, "0.0"), "preserve_alpha": defaulted(flag, "false"),
@@ -75,7 +85,20 @@ func makeContracts() map[string]*Schema {
 		}),
 		"fill_polygon":     object(polygonFields, "points"),
 		"gradient_polygon": object(gradient, "points", "color", "gradient_end_color"),
-		"create_layer":     object(map[string]*Schema{"name": defaulted(nonempty, `"Paint Layer"`), "blending_mode": defaulted(blend, `"normal"`)}),
+		"create_layer": object(map[string]*Schema{
+			"name": defaulted(nonempty, `"Paint Layer"`), "blending_mode": defaulted(blend, `"normal"`),
+			"parent_id": nonempty, "above_id": nonempty,
+		}),
+		"create_group": object(map[string]*Schema{
+			"name": defaulted(nonempty, `"Group"`), "parent_id": nonempty, "above_id": nonempty,
+		}),
+		"move_layer": object(map[string]*Schema{
+			"layer_id": nonempty, "parent_id": nonempty, "above_id": nonempty,
+		}, "layer_id", "parent_id"),
+		"duplicate_layer": object(map[string]*Schema{
+			"layer_id": nonempty, "name": nonempty, "parent_id": nonempty, "above_id": nonempty,
+		}, "layer_id"),
+		"ungroup": object(map[string]*Schema{"layer_id": nonempty}, "layer_id"),
 		"set_layer_properties": object(map[string]*Schema{
 			"layer_id": nullable(nonempty), "name": nullable(nonempty), "opacity": nullable(unit),
 			"visible": nullable(flag), "blending_mode": nullable(blend), "preserve_alpha": nullable(flag),

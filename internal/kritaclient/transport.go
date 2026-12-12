@@ -90,7 +90,7 @@ func (c *Client) Send(ctx context.Context, command Command) Object {
 	switch command.action {
 	case "batch":
 		client = c.batch
-	case "get_canvas", "get_canvas_region", "save":
+	case "get_canvas", "get_canvas_region", "preview_brush", "save":
 		client = c.slow
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(payload))

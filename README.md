@@ -12,7 +12,7 @@ MCP client -> krita-mcp (Go stdio binary) -> loopback HTTP -> Krita Python plugi
 ```
 
 - `cmd/krita-mcp/`: standalone Go entrypoint (`krita-mcp` for stdio MCP, `krita-mcp --version` for build info).
-- `internal/mcpserver/`: 32 `krita_` MCP tool registrations, schemas, and legacy string or structured JSON result formatting.
+- `internal/mcpserver/`: 37 `krita_` MCP tool registrations, schemas, and legacy string or structured JSON result formatting.
 - `internal/kritaclient/`: strict Go command/batch validation and single-attempt loopback `net/http` transport.
 - `krita-plugin/kritamcp/`: HTTP handoff and native painting on Krita's GUI thread,
   geometry preparation, generated polygon layers and selection masking, and preview export.
@@ -104,7 +104,7 @@ For Claude Desktop or another stdio MCP client, pass the absolute executable pat
 
 The server communicates with the plugin using `POST /` and
 `{"action": "stroke", "params": {...}}`. `GET /health` and `GET /info` report
-plugin health/version and capabilities; the current base plugin version is `0.4.1`.
+plugin health/version and capabilities; the current base plugin version is `0.5.0`.
 The HTTP bridge rejects every request carrying an `Origin` header and requires
 `Content-Type: application/json` for command POSTs. Browser access is not supported.
 These restrictions do not authenticate callers: local processes remain
@@ -138,13 +138,17 @@ views of other documents are allowed.
 | `krita_health` | Check plugin connectivity |
 | `krita_new_canvas` | `width=800, height=600, name='New Canvas', background='#1a1a2e'` |
 | `krita_set_color` | `color`: set foreground |
-| `krita_set_brush` | `preset=None, size=None, opacity=None`: actual native preset, pixel size, opacity 0..1 |
+| `krita_set_brush` | `preset, exact_match, size, opacity, flow, rotation, eraser`: change native settings |
 | `krita_stroke` | `points, pressure=1, size=None, color=None, opacity=None, smooth=True, curve=None, taper_start=0, taper_end=0, preserve_alpha=False` |
 | `krita_fill` | `x, y, radius=50`: filled circle, **not** flood fill |
 | `krita_draw_shape` | `shape, x, y, width=100, height=100, fill=True, stroke=False, x2=None, y2=None`; rectangle/ellipse/line |
 | `krita_fill_polygon` | `points, color=None, smooth=True, feather=0, preserve_alpha=False` |
 | `krita_gradient_polygon` | `points, color, gradient_end_color, gradient_type='linear', direction=0, smooth=True, feather=0, preserve_alpha=False` |
-| `krita_create_layer` | `name='Paint Layer', blending_mode='normal'`; creates and activates a paint layer |
+| `krita_create_layer` | `name='Paint Layer', blending_mode='normal', parent_id, above_id`; creates and activates a paint layer |
+| `krita_create_group` | `name='Group', parent_id, above_id`; creates and activates an empty group |
+| `krita_move_layer` | `layer_id, parent_id` required; optional `above_id` for reordering in the destination |
+| `krita_duplicate_layer` | `layer_id` required; optional `name, parent_id, above_id`; deep copy including children |
+| `krita_ungroup` | `layer_id` required; lift unlocked paint/group children in order, then remove the group |
 | `krita_set_layer_properties` | `layer_id=None, name=None, opacity=None, visible=None, blending_mode=None, preserve_alpha=None`; None properties unchanged |
 | `krita_list_layers` | Return `layers` with UUIDs and `active_layer_id`; refresh IDs after merging |
 | `krita_set_active_layer` | `layer_id`: activate an existing layer |
@@ -156,7 +160,8 @@ views of other documents are allowed.
 | `krita_select_by_alpha` | `threshold=1`: active-layer byte alpha, range **1..255** |
 | `krita_deselect` | Clear selection using native `setSelection(None)` |
 | `krita_fill_selection` | `color=None, preserve_alpha=False`: native active-layer fill; requires selection |
-| `krita_get_current_brush` | Return `preset`, native `size`, and `opacity` |
+| `krita_get_current_brush` | Read preset, size, opacity, flow, rotation and eraser mode |
+| `krita_preview_brush` | Render a native sample in a temporary view; brush options plus `color` and `filename` (default `brush.png`) |
 | `krita_get_canvas` | `filename='canvas.png', show_grid=False, grid_spacing=100, diff_with_reference=None` |
 | `krita_get_canvas_region` | `x, y, width, height, layer_id=None, filename='region.png'`: preview a canvas rectangle or a single layer/group projection |
 | `krita_save` | `path`: `.kra` document save or image export |
@@ -178,6 +183,13 @@ any HTTP request: invalid top-level tool arguments return an MCP tool error
 `{"error": "..."}` object without contacting Krita.
 
 Layer IDs are UUIDs returned by layer operations or `krita_list_layers`.
+Use `parent_id` to place a node at the top of a group or `"root"` for the document
+root (`root_id` in the listing). An optional `above_id` inserts directly above that
+sibling. When creating or copying, omit the parent to infer it from the sibling;
+omit both for placement above the active layer or copy source. Moves and ungrouping
+can require multiple undo steps and are **not atomic**: save first and inspect the
+tree after failure. Ungrouping removes group-level visibility, opacity and blending;
+it does not bake them into the children. Group masks cannot be lifted.
 Deleting the active layer selects an available fallback; `active_layer_id` is
 null if no active layer remains. Merging replaces layer identities with a new
 UUID and activates the merged layer. Use the returned `layer_id` or refresh
@@ -188,6 +200,13 @@ substitute a previous result's new UUID into a later command: split dependent
 work into another call after receiving the merge result.
 
 ## Native Stroke and Polygon Semantics
+
+Brush options also apply temporarily to `krita_stroke`. Size accepts fractional pixels;
+flow and opacity are 0..1, rotation is in degrees (-360..360), eraser is boolean.
+Use `exact_match=true` for case-sensitive preset names instead of partial matching.
+The current brush query reports native values (Krita may round or normalize them).
+Preview requires an active document and returns a 512×160 PNG; it briefly switches
+views. Use distinct PNG basenames for multiple previews.
 
 Stroke points are `[x,y]` or `[x,y,pressure]`, with at least two points. Scalar
 pressure and point pressure are each 0..1 and multiply. `curve=None` uses
@@ -375,7 +394,7 @@ Batch action names **omit** `krita_` and each entry includes `params`:
 
 ## Versioning and Releases
 
-The root [`version`](version) file holds a single-line stable SemVer base (`0.4.1`,
+The root [`version`](version) file holds a single-line stable SemVer base (`0.5.0`,
 without a `v` prefix or prerelease/build suffix). The development
 [snapshot prerelease](https://github.com/AI-Trash/krita-mcp/releases/tag/snapshot)
 has been published; stable release publication is still pending.

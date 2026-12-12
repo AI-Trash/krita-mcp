@@ -4,7 +4,7 @@ Generated pixels are written only to detached nodes, never to existing artwork.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from enum import Enum
 import math
@@ -27,6 +27,7 @@ class Action(Enum):
     NEW_CANVAS = "new_canvas"
     SET_COLOR = "set_color"
     SET_BRUSH = "set_brush"
+    PREVIEW_BRUSH = "preview_brush"
     STROKE = "stroke"
     FILL = "fill"
     DRAW_SHAPE = "draw_shape"
@@ -43,6 +44,10 @@ class Action(Enum):
     FILL_POLYGON = "fill_polygon"
     GRADIENT_POLYGON = "gradient_polygon"
     CREATE_LAYER = "create_layer"
+    CREATE_GROUP = "create_group"
+    MOVE_LAYER = "move_layer"
+    DUPLICATE_LAYER = "duplicate_layer"
+    UNGROUP = "ungroup"
     SET_LAYER_PROPERTIES = "set_layer_properties"
     LIST_LAYERS = "list_layers"
     SET_ACTIVE_LAYER = "set_active_layer"
@@ -62,11 +67,14 @@ MAX_NATIVE_CALLS: Final = 1024
 SRGB_PROFILE: Final = "sRGB-elle-V2-srgbtrc.icc"
 BLENDS: Final = ("normal", "multiply", "screen", "add", "overlay")
 UNDO_STEPS_NOTE: Final = "undo_steps is an expected maximum based on completed native calls, not observed history; no-op paths and integer rounding can produce fewer undo entries"
+BRUSH_DEFAULTS: Final = dict(preset=None, size=None, opacity=None, flow=None, rotation=None,
+                            eraser=None, exact_match=False)
 DEFAULTS: Final = {
     Action.NEW_CANVAS: dict(width=800, height=600, name="New Canvas", background="#1a1a2e"),
     Action.SET_COLOR: dict(color="#ffffff"),
-    Action.SET_BRUSH: dict(preset=None, size=None, opacity=None),
-    Action.STROKE: dict(points=None, pressure=1, size=None, color=None, opacity=None,
+    Action.SET_BRUSH: BRUSH_DEFAULTS,
+    Action.PREVIEW_BRUSH: dict(**BRUSH_DEFAULTS, filename="brush.png", color=None),
+    Action.STROKE: dict(**BRUSH_DEFAULTS, points=None, pressure=1, color=None,
                         smooth=True, curve=None, taper_start=0, taper_end=0, preserve_alpha=False),
     Action.FILL: dict(x=0, y=0, radius=50),
     Action.DRAW_SHAPE: dict(shape="rectangle", x=0, y=0, width=100, height=100,
@@ -82,7 +90,11 @@ DEFAULTS: Final = {
     Action.GRADIENT_POLYGON: dict(points=None, color=None, gradient_end_color=None,
                                  gradient_type="linear", direction=0, smooth=True, feather=0,
                                  preserve_alpha=False),
-    Action.CREATE_LAYER: dict(name="Paint Layer", blending_mode="normal"),
+    Action.CREATE_LAYER: dict(name="Paint Layer", blending_mode="normal", parent_id=None, above_id=None),
+    Action.CREATE_GROUP: dict(name="Group", parent_id=None, above_id=None),
+    Action.MOVE_LAYER: dict(layer_id=None, parent_id=None, above_id=None),
+    Action.DUPLICATE_LAYER: dict(layer_id=None, name=None, parent_id=None, above_id=None),
+    Action.UNGROUP: dict(layer_id=None),
     Action.SET_LAYER_PROPERTIES: dict(layer_id=None, name=None, opacity=None, visible=None,
                                      blending_mode=None, preserve_alpha=None),
     Action.LIST_LAYERS: {}, Action.SET_ACTIVE_LAYER: dict(layer_id=None),
@@ -148,7 +160,9 @@ def prepare(raw: Json, *, nested: bool = False) -> Command:
     for key, value in params.items():
         if value is None and DEFAULTS[action][key] is not None:
             raise CommandError(f"{key} must not be null")
-    for key in ("smooth", "preserve_alpha", "fill", "stroke", "show_grid", "visible"):
+    if params.get("rotation") is not None:
+        number(params["rotation"], "rotation", -360, 360)
+    for key in ("smooth", "preserve_alpha", "fill", "stroke", "show_grid", "visible", "eraser", "exact_match"):
         if key in params and params[key] is not None and type(params[key]) is not bool:
             raise CommandError(f"{key} must be boolean")
         if key in supplied and supplied[key] is None and DEFAULTS[action][key] is not None:
@@ -166,12 +180,12 @@ def prepare(raw: Json, *, nested: bool = False) -> Command:
     for key in ("width", "height", "radius", "size", "line_width", "grid_spacing"):
         if key in params and params[key] is not None:
             number(params[key], key, .01, 1_000_000)
-    for key in ("opacity", "pressure", "taper_start", "taper_end"):
+    for key in ("opacity", "flow", "pressure", "taper_start", "taper_end"):
         if key in params and params[key] is not None:
             number(params[key], key, 0, 1)
     if "feather" in params:
         number(params["feather"], "feather", 0, 256)
-    for key in ("name", "preset", "layer_id", "filter"):
+    for key in ("name", "preset", "layer_id", "parent_id", "above_id", "filter"):
         if key in params and params[key] is not None:
             text(params[key], key, empty=key == "filter")
     if params.get("blending_mode") is not None and params["blending_mode"] not in BLENDS:
@@ -191,7 +205,7 @@ def prepare(raw: Json, *, nested: bool = False) -> Command:
         if action is Action.SAVE and not os.path.isdir(os.path.dirname(path)):
             raise CommandError("Output directory does not exist")
         params["path"] = path
-    if action in (Action.GET_CANVAS, Action.GET_CANVAS_REGION):
+    if action in (Action.GET_CANVAS, Action.GET_CANVAS_REGION, Action.PREVIEW_BRUSH):
         filename = text(params["filename"], "filename")
         if (len(filename) > 200 or filename.startswith(".") or any(separator in filename for separator in ("/", "\\", ":"))
                 or any(ord(character) < 32 for character in filename)
@@ -221,8 +235,14 @@ def prepare(raw: Json, *, nested: bool = False) -> Command:
             raise CommandError("Pixel area exceeds 4M budget")
     if action is Action.GET_COLOR_AT and any(type(params[key]) is not int for key in ("x", "y")):
         raise CommandError("Pixel coordinates must be integers")
-    if action in (Action.SET_ACTIVE_LAYER, Action.DELETE_LAYER, Action.MERGE_DOWN) and params["layer_id"] is None:
+    if action in (Action.SET_ACTIVE_LAYER, Action.DELETE_LAYER, Action.MERGE_DOWN,
+                  Action.MOVE_LAYER, Action.DUPLICATE_LAYER, Action.UNGROUP) and params["layer_id"] is None:
         raise CommandError("layer_id is required")
+    if action is Action.MOVE_LAYER:
+        if params["parent_id"] is None:
+            raise CommandError("parent_id is required")
+        if params["layer_id"] in (params["parent_id"], params["above_id"]):
+            raise CommandError("Cannot move a layer into or above itself")
     if action is Action.LIST_BRUSHES:
         if type(params["limit"]) is not int or not 1 <= params["limit"] <= 10000:
             raise CommandError("limit must be an integer in 1..10000")
@@ -434,34 +454,87 @@ class CommandExecutor:
                                    for value in converted.componentsOrdered())
         return red, green, blue, alpha
 
+    @staticmethod
+    def brush_state(view):
+        preset = view.currentBrushPreset()
+        return {"preset": preset.name() if preset else None, "size": view.brushSize(),
+                "opacity": view.paintingOpacity(), "flow": view.paintingFlow(),
+                "rotation": view.brushRotation(), "eraser": view.eraserMode()}
+
+    def apply_brush(self, view, params):
+        name = params.get("preset")
+        if name is not None:
+            presets = self.app.resources("preset")
+            preset = presets.get(name)
+            if preset is None and not params["exact_match"]:
+                preset = next((item for key, item in presets.items() if name.lower() in key.lower()), None)
+            if preset is None:
+                raise CommandError("Brush preset not found")
+            view.setCurrentBrushPreset(preset)
+        for key, setter in (("eraser", view.setEraserMode), ("size", view.setBrushSize),
+                            ("opacity", view.setPaintingOpacity), ("flow", view.setPaintingFlow),
+                            ("rotation", view.setBrushRotation)):
+            if params.get(key) is not None:
+                setter(params[key])
+
     @contextmanager
-    def brush(self, document, node, params):
-        view = self.view()
-        foreground, size, opacity, alpha = view.foregroundColor(), view.brushSize(), view.paintingOpacity(), node.alphaLocked()
-        try:
+    def brush(self, document, node, params, *, sample_view=None):
+        view = sample_view or self.view()
+        with ExitStack() as restore:
+            restore.callback(node.setAlphaLocked, node.alphaLocked())
+            restore.callback(view.setForeGroundColor, view.foregroundColor())
+            restore.callback(view.setPaintingOpacity, view.paintingOpacity())
+            restore.callback(view.setBrushSize, view.brushSize())
+            if params.get("preset") or params.get("rotation") is not None:
+                restore.callback(view.setBrushRotation, view.brushRotation())
+            if params.get("preset") or params.get("flow") is not None:
+                restore.callback(view.setPaintingFlow, view.paintingFlow())
+            if params.get("preset") or params.get("eraser") is not None:
+                restore.callback(view.setEraserMode, view.eraserMode())
+            if params.get("preset"):
+                restore.callback(view.setCurrentBrushPreset, view.currentBrushPreset())
+            self.apply_brush(view, params)
             if params.get("color") is not None:
                 view.setForeGroundColor(ManagedColor.fromQColor(color(params["color"]), None))
-            if params.get("size") is not None:
-                view.setBrushSize(params["size"])
-            if params.get("opacity") is not None:
-                view.setPaintingOpacity(params["opacity"])
             if params.get("preserve_alpha"):
                 node.setAlphaLocked(True)
-            yield
-        finally:
             try:
-                document.waitForDone()
+                yield
             finally:
-                try:
-                    view.setForeGroundColor(foreground)
-                finally:
-                    try:
-                        view.setBrushSize(size)
-                    finally:
-                        try:
-                            view.setPaintingOpacity(opacity)
-                        finally:
-                            node.setAlphaLocked(alpha)
+                document.waitForDone()
+
+    def preview_brush(self, params):
+        from .preview import export_preview, _preview_path
+        original = self.document()
+        previous = self.view()
+        window = self.app.activeWindow()
+        path = _preview_path(self.output_dir, params["filename"])
+        if original.fileName() and os.path.realpath(original.fileName()) == str(path.resolve()):
+            raise CommandError("Preview cannot overwrite the source document")
+        sample = self.app.createDocument(512, 160, "Brush preview", "RGBA", "U8", SRGB_PROFILE, 120.0)
+        if sample is None:
+            raise CommandError("Could not create brush preview")
+        try:
+            node = sample.createNode("Sample", "paintlayer")
+            if not sample.rootNode().addChildNode(node, None):
+                raise CommandError("Could not attach sample layer")
+            sample.setActiveNode(node)
+            view = window.addView(sample)
+            if view is None or self.app.activeDocument() != sample:
+                raise CommandError("Could not activate sample view")
+            with self.brush(sample, node, params, sample_view=view):
+                state = self.brush_state(view)
+                path = QPainterPath()
+                path.moveTo(36, 92)
+                path.cubicTo(160, -90, 340, 250, 476, 68)
+                node.paintPath(path, "ForegroundColor", "None")
+            result = export_preview(sample, params["filename"], output_dir=self.output_dir)
+            return {"status": "ok", **result, **state}
+        finally:
+            sample.setModified(False)
+            sample.close()
+            if self.app.activeDocument() != original:
+                window.showView(previous)
 
     def native_path(self, document, node, path, params, *, filled=False, outline=True):
         with self.brush(document, node, params):
@@ -549,6 +622,115 @@ class CommandExecutor:
                 "opacity": node.opacity() / 255, "visible": node.visible(), "blending_mode": node.blendingMode(),
                 "preserve_alpha": node.alphaLocked() if node.type() == "paintlayer" else None,
                  "parent_id": str(node.parentNode().uniqueId()) if node.parentNode() else None}
+
+    @staticmethod
+    def check_unlocked(node, moving=None):
+        while node is not None:
+            if node == moving:
+                raise CommandError("Cannot move a group into its descendant")
+            if node.locked():
+                raise CommandError("Layer or ancestor is locked")
+            node = node.parentNode()
+
+    @staticmethod
+    def attach(document, node, parent, above):
+        if not parent.addChildNode(node, above):
+            raise CommandError("Native layer attachment failed")
+        document.waitForDone()
+        siblings = parent.childNodes()
+        index = siblings.index(above) + 1 if above else len(siblings) - 1
+        if not siblings or index >= len(siblings) or siblings[index] != node:
+            raise CommandError("Native layer placement could not be verified")
+
+    def relocate(self, document, node, parent, above):
+        # addChildNode requires a detached node. Keep the original handle and
+        # position so a failed attachment need not leave the artwork detached.
+        old = node.parentNode()
+        siblings = old.childNodes()
+        index = siblings.index(node)
+        previous = siblings[index - 1] if index else None
+        if old == parent and (previous == above if above else index == len(siblings) - 1):
+            return
+        if not node.remove():
+            raise CommandError("Native layer removal failed")
+        try:
+            document.waitForDone()
+            self.attach(document, node, parent, above)
+        except Exception as error:
+            if node.parentNode() is None:
+                self.attach(document, node, old, previous)
+                raise CommandError("Move failed; layer reattached to source parent. Verify order") from error
+            raise
+
+    def organize(self, command: Command) -> Result:
+        document = self.document()
+        view = self.view()
+        root = document.rootNode()
+        active = document.activeNode()
+        params = command.params
+        action = command.action
+        source = self.layer(document, params["layer_id"]) if "layer_id" in params else None
+        if source is not None:
+            if source == root or not source.parentNode() or source.type() not in ("paintlayer", "grouplayer"):
+                raise CommandError("Expected an attached paint layer or group, not the root")
+            self.check_unlocked(source)
+        if action is Action.UNGROUP:
+            if source.type() != "grouplayer":
+                raise CommandError("Ungroup requires a group")
+            parent = source.parentNode()
+            children = source.childNodes()
+            for child in children:
+                if child.type() not in ("paintlayer", "grouplayer") or child.locked():
+                    raise CommandError("Ungroup requires unlocked paint layers or groups; masks cannot be lifted")
+            anchor = source
+            for child in children:
+                self.relocate(document, child, parent, anchor)
+                anchor = child
+            if source.childNodes() or not source.remove():
+                raise CommandError("Could not remove empty group; verify layer tree")
+            document.waitForDone()
+            node = children[-1] if children else document.activeNode()
+            result = {"ungrouped_layer_id": params["layer_id"],
+                      "child_ids": [str(child.uniqueId()) for child in children]}
+        else:
+            target = source or active
+            if params["above_id"]:
+                above = self.layer(document, params["above_id"])
+            elif params["parent_id"] or target == root:
+                above = None
+            else:
+                above = target
+            if params["parent_id"]:
+                parent = root if params["parent_id"] == "root" else self.layer(document, params["parent_id"])
+            else:
+                parent = above.parentNode() if above else root
+            if not parent or parent.type() != "grouplayer" or (above and above.parentNode() != parent):
+                raise CommandError("Expected a group parent and a sibling in that group")
+            self.check_unlocked(parent, source if action is Action.MOVE_LAYER else None)
+            if action is Action.MOVE_LAYER:
+                node = source
+                self.relocate(document, node, parent, above)
+            else:
+                if action is Action.DUPLICATE_LAYER:
+                    node = source.duplicate()
+                    if node is None:
+                        raise CommandError("Native duplication failed")
+                    node.setName(params["name"] or source.name() + " copy")
+                elif action is Action.CREATE_GROUP:
+                    node = document.createGroupLayer(params["name"])
+                else:
+                    node = document.createNode(params["name"], "paintlayer")
+                    node.setBlendingMode(params["blending_mode"])
+                self.attach(document, node, parent, above)
+            result = self.layer_info(node)
+        self.check_focus(document, view, (active, node, None, parent))
+        if node is not None and node != root:
+            document.setActiveNode(node)
+        if self.batch_context is not None:
+            self.batch_context.accept_context(document, node)
+        document.waitForDone()
+        current = document.activeNode()
+        return {"status": "ok", **result, "active_layer_id": str(current.uniqueId()) if current else None}
 
     def layer_operation(self, command: Command) -> Result:
         try:
@@ -665,22 +847,12 @@ class CommandExecutor:
                 return {"status": "ok", "color": params["color"]}
             case Action.SET_BRUSH:
                 view = self.view()
-                preset = None
-                if params["preset"] is not None:
-                    presets = self.app.resources("preset")
-                    preset = presets.get(params["preset"]) or next((resource for name, resource in presets.items() if params["preset"].lower() in name.lower()), None)
-                    if preset is None:
-                        raise CommandError("Brush preset not found")
-                    view.setCurrentBrushPreset(preset)
-                if params["size"] is not None:
-                    view.setBrushSize(params["size"])
-                if params["opacity"] is not None:
-                    view.setPaintingOpacity(params["opacity"])
-                return {"status": "ok", "preset": params["preset"], "size": view.brushSize(), "opacity": view.paintingOpacity()}
+                self.apply_brush(view, params)
+                return {"status": "ok", **self.brush_state(view)}
             case Action.GET_CURRENT_BRUSH:
-                view = self.view()
-                preset = view.currentBrushPreset()
-                return {"status": "ok", "preset": preset.name() if preset else None, "size": view.brushSize(), "opacity": view.paintingOpacity()}
+                return {"status": "ok", **self.brush_state(self.view())}
+            case Action.PREVIEW_BRUSH:
+                return self.preview_brush(params)
             case Action.LIST_BRUSHES:
                 brushes = [name for name in self.app.resources("preset") if params["filter"].lower() in name.lower()][:params["limit"]]
                 return {"status": "ok", "brushes": brushes, "count": len(brushes)}
@@ -821,19 +993,8 @@ class CommandExecutor:
                         return result
                     case unreachable:
                         assert_never(unreachable)
-            case Action.CREATE_LAYER:
-                document = self.document()
-                target = document.activeNode()
-                parent = target.parentNode() if target and target.parentNode() else document.rootNode()
-                layer = document.createNode(params["name"], "paintlayer")
-                layer.setBlendingMode(params["blending_mode"])
-                if not parent.addChildNode(layer, target if target and target.parentNode() else None):
-                    raise CommandError("Layer attachment failed")
-                document.setActiveNode(layer)
-                if self.batch_context is not None:
-                    self.batch_context.accept_context(document, layer)
-                document.waitForDone()
-                return {"status": "ok", **self.layer_info(layer)}
+            case Action.CREATE_LAYER | Action.CREATE_GROUP | Action.MOVE_LAYER | Action.DUPLICATE_LAYER | Action.UNGROUP:
+                return self.organize(command)
             case Action.SET_LAYER_PROPERTIES:
                 document = self.document()
                 node = self.layer(document, params["layer_id"])
@@ -862,7 +1023,8 @@ class CommandExecutor:
                         layers.append(self.layer_info(child))
                         visit(child)
                 visit(document.rootNode())
-                return {"status": "ok", "layers": layers, "active_layer_id": str(document.activeNode().uniqueId()) if document.activeNode() else None}
+                return {"status": "ok", "layers": layers, "root_id": str(document.rootNode().uniqueId()),
+                        "active_layer_id": str(document.activeNode().uniqueId()) if document.activeNode() else None}
             case Action.SET_ACTIVE_LAYER:
                 document = self.document()
                 node = self.layer(document, params["layer_id"])
