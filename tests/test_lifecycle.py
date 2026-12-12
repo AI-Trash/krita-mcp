@@ -53,31 +53,19 @@ def probe(mode):
         request = extension.queue.submit(commands.prepare({"action": "batch", "params": {
             "commands": [{"action": "set_color", "params": {"color": color}} for color in colors]}}))
         pending = extension.queue.submit(commands.prepare({"action": "set_color", "params": {"color": "yellow"}}))
-        extension.timer = QTimer(extension)
-        extension.timer.timeout.connect(extension.process_commands)
         native_color = adapter.view.setForeGroundColor
         def set_color(color):
             native_color(color)
             QTimer.singleShot(0, extension.process_commands)
             application.processEvents()
+            QTimer.singleShot(0, observe_turn)
         adapter.view.setForeGroundColor = set_color
         observations = []
-        observed_turns = []
         def observe_turn():
-            observed_turns.append(len(observations))
-            if mode == "batch_quit":
-                application.quit()
-        def after_tick():
             observations.append(adapter.view.foreground.name())
-            if len(observations) == 1:
-                assert extension.timer.interval() == plugin.BATCH_INTERVAL_MS
-                assert request.state.name == "RUNNING" and pending.state.name == "QUEUED"
-                QTimer.singleShot(0, observe_turn)
-            if request.state.name == "COMPLETE":
-                assert extension.timer.interval() == plugin.IDLE_INTERVAL_MS
+            if mode == "batch_quit" or request.state.name == "COMPLETE":
+                extension.cleanup()
                 application.quit()
-        extension.timer.timeout.connect(after_tick)
-        extension.timer.start(10)
         watchdog = QTimer()
         watchdog.setSingleShot(True)
         watchdog.timeout.connect(application.quit)
@@ -86,9 +74,7 @@ def probe(mode):
         watchdog.stop()
         extension.cleanup()
         result = request.wait()
-        assert observed_turns == [1], observed_turns
         assert pending.state.name == "CANCELLED"
-        assert not extension.timer.isActive()
         if mode == "batch_quit":
             assert observations == ["#ff0000"]
             assert result["completed_count"] == result["failing_index"] == 1
@@ -96,7 +82,7 @@ def probe(mode):
         else:
             assert observations == ["#ff0000", "#008000", "#0000ff"], observations
             assert result["completed_count"] == 3
-        print(f"{mode}: real timer yielded, prefix truthful, pending cancelled")
+        print(f"{mode}: queued signal yielded, prefix truthful, pending cancelled")
         return
     server = None
     if mode in ("running", "immediate"):
@@ -105,8 +91,8 @@ def probe(mode):
     elif mode == "never_started":
         server = plugin.BridgeServer(0, extension.queue, lambda command: command, {})
         extension.server_thread = plugin.ServerThread(server)
-        extension.timer = QTimer(extension)
-        extension.timer.start(25)
+    # Queue shutdown before the wakeup so the request is still pending.
+    QTimer.singleShot(0, extension.cleanup)
     request = extension.queue.submit({"action": "undo"})
     if server is not None:
         address = server.server_address
@@ -140,7 +126,7 @@ def probe(mode):
         with socket.socket() as connection:
             connection.settimeout(1)
             assert connection.connect_ex(address) != 0
-        assert not extension.timer.isActive()
+        assert extension.closed
     assert extension.closed and extension.queue.closed
     assert request.state.name == "CANCELLED"
     assert request.wait()["execution_state"] == "cancelled"
@@ -185,7 +171,7 @@ class LifecycleTests(unittest.TestCase):
     def test_quit_before_actions_is_idempotent(self):
         self.run_probe("unused")
 
-    def test_real_timer_yields_between_batch_children_without_interleaving(self):
+    def test_queued_signal_yields_between_batch_children_without_interleaving(self):
         self.run_probe("batch_yield")
 
     def test_qt_quit_finishes_active_batch_prefix_without_later_mutation(self):

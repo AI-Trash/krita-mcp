@@ -104,7 +104,7 @@ For Claude Desktop or another stdio MCP client, pass the absolute executable pat
 
 The server communicates with the plugin using `POST /` and
 `{"action": "stroke", "params": {...}}`. `GET /health` and `GET /info` report
-plugin health/version and capabilities; the current base plugin version is `0.4.0`.
+plugin health/version and capabilities; the current base plugin version is `0.4.1`.
 The HTTP bridge rejects every request carrying an `Origin` header and requires
 `Content-Type: application/json` for command POSTs. Browser access is not supported.
 These restrictions do not authenticate callers: local processes remain
@@ -258,10 +258,9 @@ Both client and plugin validate all batch payloads before mutation. Submit the
 complete batch in one `action="batch"`, `params.commands` request: there is no
 total command-count or aggregate work budget, client-side chunking, job API, or
 automatic retry. Only the plugin schedules incremental execution on Krita's main
-thread, resuming the active batch across QTimer ticks without interleaving other
-commands. While a batch is active the timer requests a 1 ms interval rather
-than the idle 25 ms. Each turn still executes at most one child; actual timing
-depends on native work and GUI load. A document/view/layer context change stops the batch and reports its
+thread. Requests wake the GUI through a queued Qt signal instead of polling.
+Each turn runs one child before yielding, without interleaving other requests.
+A document/view/layer context change stops the batch and reports its
 completed prefix. Individual native paint calls cannot pause and are not split into
 smaller strokes; they can still block the GUI until they finish. Runtime execution
 is sequential, **not atomic**: there is no atomic parameter, snapshot,
@@ -376,7 +375,7 @@ Batch action names **omit** `krita_` and each entry includes `params`:
 
 ## Versioning and Releases
 
-The root [`version`](version) file holds a single-line stable SemVer base (`0.4.0`,
+The root [`version`](version) file holds a single-line stable SemVer base (`0.4.1`,
 without a `v` prefix or prerelease/build suffix). The development
 [snapshot prerelease](https://github.com/AI-Trash/krita-mcp/releases/tag/snapshot)
 has been published; stable release publication is still pending.

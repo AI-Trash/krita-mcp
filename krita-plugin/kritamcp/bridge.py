@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 Json: TypeAlias = str | int | float | bool | None | list["Json"] | dict[str, "Json"]
 Result: TypeAlias = dict[str, Json]
-VERSION: Final = "0.4.0"
+VERSION: Final = "0.4.1"
 MAX_PENDING: Final = 32
 
 
@@ -97,9 +97,11 @@ class Request:
 
 
 class CommandQueue:
-    """Bounded FIFO; only the GUI timer calls process_one."""
+    """Bounded FIFO with a single queued GUI wakeup for pending work."""
 
-    def __init__(self, capacity: int = MAX_PENDING):
+    def __init__(self, capacity: int = MAX_PENDING, *, notify: Callable[[], None] | None = None):
+        self.notify = notify
+        self.scheduled = False
         self.capacity = capacity
         self.queue: deque[Request] = deque()
         self.lock = Lock()
@@ -116,10 +118,22 @@ class CommandQueue:
             if len(self.queue) >= self.capacity:
                 raise CommandError("Command queue full; retry after pending work finishes")
             self.queue.append(request)
+            wake = self._schedule_locked()
+        if wake:
+            wake()
         return request
+
+    def _schedule_locked(self) -> Callable[[], None] | None:
+        if self.closed or self.processing or self.scheduled or self.notify is None:
+            return None
+        if self.active is None and not self.queue:
+            return None
+        self.scheduled = True
+        return self.notify
 
     def process_one(self, execute: Callable[..., Result | BatchWork]) -> bool:
         with self.lock:
+            self.scheduled = False
             if self.processing or (self.active is None and not self.queue):
                 return False
             request = self.active if self.active is not None else self.queue.popleft()
@@ -149,6 +163,10 @@ class CommandQueue:
                     self.active = None
                     request.batch = None
                 self.processing = False
+                # Submissions during native calls rely on this turn to wake the GUI.
+                wake = self._schedule_locked()
+            if wake:
+                wake()
         return True
 
     def close(self) -> None:

@@ -332,7 +332,7 @@ class BatchExecution:
 
 
 class CommandExecutor:
-    """Krita adapter; execute is called only by the GUI timer, not HTTP workers."""
+    """Krita adapter; execute runs on the GUI thread, not HTTP workers."""
 
     def __init__(self, app, output_dir: str):
         self.app = app
