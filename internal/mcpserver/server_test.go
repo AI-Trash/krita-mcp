@@ -85,7 +85,7 @@ func TestTools_whenInvalidInputs_preventHTTP(t *testing.T) {
 	}
 }
 
-func TestTools_whenPluginFailure_preservesLegacyPrefix(t *testing.T) {
+func TestTools_whenPaintFails_returnsStructuredError(t *testing.T) {
 	plugin := newPlugin(t)
 	plugin.respond(500, `{"error":"No active layer"}`)
 	session := connectMemory(t, plugin)
@@ -93,10 +93,7 @@ func TestTools_whenPluginFailure_preservesLegacyPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.IsError {
-		t.Fatal("legacy plugin errors must remain normal string results")
-	}
-	if text, ok := result.Content[0].(*mcp.TextContent); !ok || text.Text != "Error: No active layer" {
+	if text, ok := result.Content[0].(*mcp.TextContent); !ok || text.Text != `{"error":"No active layer"}` {
 		t.Fatalf("result=%+v", result)
 	}
 }
@@ -115,6 +112,24 @@ func TestTools_whenGeneratedLayer_preservesAllMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertJSON(t, encoded, json.RawMessage(detail))
+}
+
+func TestPaintingFeedback(t *testing.T) {
+	plugin := newPlugin(t)
+	session := connectMemory(t, plugin)
+	plugin.respond(200, `{"ok":true,"_png":"iVBORw0KGgo="}`)
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_stroke", Arguments: json.RawMessage(`{"paths":[[[1,2],[3,4]],[[3,4],[5,6]]],"preview":{"region":[0,0,30,20],"scale":2}}`)})
+	if err != nil || len(result.Content) != 2 {
+		t.Fatalf("%+v: %v", result, err)
+	}
+	img, ok := result.Content[1].(*mcp.ImageContent)
+	if !ok || img.MIMEType != "image/png" || string(img.Data) != "\x89PNG\r\n\x1a\n" {
+		t.Fatal("missing PNG")
+	}
+	enc, err := json.Marshal(result.StructuredContent)
+	if err != nil || string(enc) != `{"ok":true}` || result.Content[0].(*mcp.TextContent).Text != string(enc) {
+		t.Fatalf("unexpected text: %s", enc)
+	}
 }
 
 func TestTools_whenLateBatchInvalid_returnsErrorWithoutHTTP(t *testing.T) {

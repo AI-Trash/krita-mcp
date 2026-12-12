@@ -5,7 +5,7 @@ Generated pixels are written only to detached nodes, never to existing artwork.
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 import math
 import os
@@ -21,6 +21,10 @@ from .rendering import MAX_CHORD, MAX_PIXELS, apply_selection_bgra, build_path, 
 
 if TYPE_CHECKING:
     from krita import Document, Node, View
+
+
+def _node_id(node) -> str:
+    return node.uniqueId().toString().strip("{}")
 
 
 class Action(Enum):
@@ -103,9 +107,17 @@ DEFAULTS: Final = {
     Action.SELECT_ELLIPSE: dict(x=None, y=None, width=None, height=None),
     Action.SELECT_POLYGON: dict(points=None, smooth=False),
     Action.SELECT_BY_ALPHA: dict(threshold=1), Action.DESELECT: {},
-    Action.FILL_SELECTION: dict(color=None, preserve_alpha=False),
+    Action.FILL_SELECTION: dict(color=None, preserve_alpha=False, erase=False),
     Action.BATCH: dict(commands=None),
 }
+
+
+PAINT = {Action.STROKE, Action.FILL_POLYGON, Action.GRADIENT_POLYGON, Action.DRAW_SHAPE,
+         Action.FILL_SELECTION, Action.CLEAR, Action.FILL}
+POINT_ACTIONS = {Action.STROKE, Action.FILL_POLYGON, Action.GRADIENT_POLYGON, Action.SELECT_POLYGON}
+EXPORT = {Action.GET_CANVAS, Action.GET_CANVAS_REGION, Action.PREVIEW_BRUSH}
+for _action in PAINT:
+    DEFAULTS[_action]["layer_id"] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +126,14 @@ class Command:
     params: Mapping[str, Value]
     children: tuple[Command, ...] = ()
     samples: tuple[tuple[float, float, float], ...] = ()
+    preview: Mapping | None = None
+    result_mode: str = "summary"
+
+    def response(self, result: Result) -> Result:
+        if self.result_mode == "full":
+            return result
+        from .responses import summarize
+        return summarize(self, result)
 
     @property
     def is_batch(self) -> bool:
@@ -140,8 +160,42 @@ def color(value) -> QColor:
     return result
 
 
-def prepare(raw: Json, *, nested: bool = False) -> Command:
-    """Parse the entire envelope before any document, layer or brush mutation."""
+def viewport(values, space):
+    if values is None and space is None:
+        return None
+    if not isinstance(values, list) or len(values) != 4 or not isinstance(space, list) or len(space) != 2:
+        raise CommandError("Use viewport [x,y,w,h] with coordinate_space [w,h]")
+    x, y = (number(value, "origin", -1e9, 1e9) for value in values[:2])
+    w, h, sx, sy = (number(value, "extent", .001, 1e9) for value in values[2:] + space)
+    return x, y, w / sx, h / sy
+
+
+def preview_options(value):
+    if value is False:
+        return None
+    if value is True:
+        return {"source": "canvas"}
+    if value in ("canvas", "layer"):
+        return {"source": value}
+    if not isinstance(value, dict) or set(value) - {"region", "scale", "layer_id"}:
+        raise CommandError("Expected canvas, layer or preview region")
+    rect = value.get("region")
+    if not isinstance(rect, list) or len(rect) != 4 or any(type(n) is not int for n in rect):
+        raise CommandError("Expected integer preview region [x,y,w,h]")
+    x, y, width, height = rect
+    scale = number(value.get("scale", 1), "scale", .1, 8)
+    if min(x, y) < 0 or max(x, y) > 1e9:
+        raise CommandError("Invalid preview origin")
+    from .preview import validate_dimensions
+    validate_dimensions(width, height)
+    validate_dimensions(round(width * scale), round(height * scale))
+    if "layer_id" in value:
+        text(value["layer_id"], "layer_id")
+    return {**value, "region": tuple(rect)}
+
+
+def prepare(raw: Json, *, nested: bool = False, mapping=None) -> Command:
+    """Normalize multi-path inputs to independent commands before queueing."""
     if not isinstance(raw, dict) or set(raw) - {"action", "params"}:
         raise CommandError("Expected action/params object")
     try:
@@ -149,20 +203,61 @@ def prepare(raw: Json, *, nested: bool = False) -> Command:
     except (ValueError, TypeError):
         raise CommandError(f"Unknown action: {raw.get('action')}") from None
     supplied = raw.get("params", {})
-    if not isinstance(supplied, dict) or set(supplied) - DEFAULTS[action].keys():
+    if not isinstance(supplied, dict):
+        raise CommandError("Invalid or unknown parameters")
+    supplied = supplied.copy()
+    mode = "summary"
+    preview = None
+    if not nested and action in PAINT | {Action.LIST_LAYERS, Action.BATCH}:
+        mode = supplied.pop("result_mode", mode)
+        if mode not in ("summary", "full", "errors"):
+            raise CommandError("Invalid result_mode")
+    if not nested and action in PAINT | {Action.BATCH}:
+        preview = preview_options(supplied.pop("preview", False))
+    if not nested and action in EXPORT:
+        inline = supplied.pop("inline", True)
+        if type(inline) is not bool:
+            raise CommandError("inline must be boolean")
+        if inline:
+            preview = {"source": "export"}
+    if action in POINT_ACTIONS or action is Action.BATCH:
+        if "viewport" in supplied or "coordinate_space" in supplied:
+            mapping = viewport(supplied.pop("viewport", None), supplied.pop("coordinate_space", None))
+    if action is Action.STROKE and "paths" in supplied:
+        paths = supplied.pop("paths")
+        if "points" in supplied or not isinstance(paths, list) or not paths:
+            raise CommandError("Supply either points or nonempty paths")
+        children = tuple(_prepare_one(action, dict(supplied, points=points), mapping) for points in paths)
+        return Command(Action.BATCH, MappingProxyType({}), children, preview=preview, result_mode=mode)
+    if action is Action.BATCH:
+        commands = supplied.get("commands")
+        if nested or set(supplied) != {"commands"} or not isinstance(commands, list) or not commands:
+            raise CommandError("Batch requires a nonempty command list; nested batch is forbidden")
+        children = []
+        for raw_child in commands:
+            child = prepare(raw_child, nested=True, mapping=mapping)
+            if child.is_batch:
+                children.extend(child.children)
+            else:
+                children.append(child)
+        return Command(action, MappingProxyType({}), tuple(children), preview=preview, result_mode=mode)
+    command = _prepare_one(action, supplied, mapping)
+    return replace(command, preview=preview, result_mode=mode) if preview or mode != "summary" else command
+
+
+def _prepare_one(action, supplied, mapping):
+    if set(supplied) - DEFAULTS[action].keys():
         raise CommandError("Invalid or unknown parameters")
     params = DEFAULTS[action] | supplied
-    if action is Action.BATCH:
-        children = params["commands"]
-        if nested or not isinstance(children, list) or not children:
-            raise CommandError("Batch requires a nonempty command list; nested batch is forbidden")
-        return Command(action, MappingProxyType({}), tuple(prepare(child, nested=True) for child in children))
+    if action is Action.FILL_SELECTION and params["erase"]:
+        if params["color"] is not None or params["preserve_alpha"]:
+            raise CommandError("erase cannot be combined with color or preserve_alpha")
     for key, value in params.items():
         if value is None and DEFAULTS[action][key] is not None:
             raise CommandError(f"{key} must not be null")
     if params.get("rotation") is not None:
         number(params["rotation"], "rotation", -360, 360)
-    for key in ("smooth", "preserve_alpha", "fill", "stroke", "show_grid", "visible", "eraser", "exact_match"):
+    for key in ("smooth", "preserve_alpha", "fill", "stroke", "show_grid", "visible", "eraser", "exact_match", "erase"):
         if key in params and params[key] is not None and type(params[key]) is not bool:
             raise CommandError(f"{key} must be boolean")
         if key in supplied and supplied[key] is None and DEFAULTS[action][key] is not None:
@@ -261,6 +356,10 @@ def prepare(raw: Json, *, nested: bool = False) -> Command:
                 raise CommandError("Expected coordinate pairs (stroke also accepts pressure triples)")
             frozen_points.append(tuple(number(value, "point", 0 if index == 2 else -1e9,
                                                 1 if index == 2 else 1e9) for index, value in enumerate(point)))
+        if mapping is not None:
+            x, y, sx, sy = mapping
+            frozen_points = [(number(x + pt[0] * sx, "mapped x", -1e9, 1e9),
+                              number(y + pt[1] * sy, "mapped y", -1e9, 1e9), *pt[2:]) for pt in frozen_points]
         params["points"] = tuple(frozen_points)
         if action is not Action.STROKE and len(set(params["points"])) < 3:
             raise CommandError("Polygon requires three distinct points")
@@ -295,6 +394,7 @@ class BatchExecution:
     def __init__(self, executor: CommandExecutor, command: Command):
         self.executor = executor
         self.children = command.children
+        self.command = command
         self.results: list[Result] = []
         self.expected = self.context()
         self.check_request: Callable[[], None] = lambda: None
@@ -346,8 +446,12 @@ class BatchExecution:
                             warnings.append(note)
                         del compact[key]
                 results.append(compact)
-            return {"status": "ok", "completed_count": len(self.results), "results": results,
-                    "atomic": False, **({"warnings": warnings} if warnings else {})}
+            document = self.executor.app.activeDocument()
+            active = document.activeNode() if document else None
+            result = {"status": "ok", "completed_count": len(self.results), "results": results,
+                      "active_layer_id": _node_id(active) if active else None,
+                      "atomic": False, **({"warnings": warnings} if warnings else {})}
+            return self.executor.with_preview(self.command, result)
         return None
 
 
@@ -374,7 +478,13 @@ class CommandExecutor:
                         return result
             checkpoint()
             execution_started = True
-            return self.dispatch(prepared, checkpoint)
+            if prepared.action in PAINT and prepared.params["layer_id"] is not None:
+                with self.paint_target(prepared.params["layer_id"]) as allowed:
+                    result = self.dispatch(prepared, checkpoint)
+                    if result.get("layer_id"):
+                        allowed.append(self.layer(self.document(), result["layer_id"]))
+                    return self.with_preview(prepared, result)
+            return self.with_preview(prepared, self.dispatch(prepared, checkpoint))
         except Exception as error:
             if not isinstance(error, (CommandError, RuntimeError, OSError, ValueError, TypeError, ImportError)):
                 import traceback
@@ -382,6 +492,57 @@ class CommandExecutor:
             return {"error": str(error), "execution_started": execution_started,
                     "outcome_uncertain": execution_started,
                     "retry_safe": False if execution_started else True}
+
+    @contextmanager
+    def paint_target(self, layer_id):
+        document = self.document()
+        view = self.view()
+        previous = document.activeNode()
+        node = self.layer(document, layer_id)
+        self.check_unlocked(node)
+        if node.type() != "paintlayer" or not node.visible():
+            raise CommandError("Target must be a visible paint layer")
+        batch = self.batch_context
+        allowed = [node]
+        try:
+            if node != previous:
+                document.setActiveNode(node)
+                document.waitForDone()
+                self.check_focus(document, view, (node,))
+                if batch:
+                    batch.accept_context(document, node)
+            yield allowed
+        finally:
+            # Never override a user's focus change during a native operation.
+            if document.activeNode() != previous:
+                self.check_focus(document, view, tuple(allowed))
+                document.setActiveNode(previous)
+                document.waitForDone()
+                self.check_focus(document, view, (previous,))
+            if batch:
+                batch.accept_context(document, previous)
+
+    def with_preview(self, command, result):
+        options = command.preview
+        if not options or "error" in result:
+            return result
+        try:
+            from .preview import inline_image
+            if options.get("source") == "export":
+                return {**result, **inline_image(filename=result["path"])}
+            document = self.document()
+            node = document.rootNode()
+            if options.get("source") == "layer" or "layer_id" in options:
+                node = self.layer(document, options.get("layer_id"))
+            source = document if node == document.rootNode() else node
+            self.rgba_u8(source)
+            if source.colorProfile() != SRGB_PROFILE:
+                raise CommandError("Inline previews require standard sRGB")
+            return {**result, **inline_image(document=document, node=node, region=options.get("region"),
+                                             scale=options.get("scale", 1))}
+        except (CommandError, OSError, RuntimeError, ValueError, TypeError) as error:
+            # The paint already succeeded: callers must not replay it for a failed preview.
+            return {**result, "preview_error": str(error), "retry_safe": False}
 
     def single_view(self, document: Document | None) -> None:
         if document is not None and sum(view.document() == document
@@ -418,7 +579,7 @@ class CommandExecutor:
 
     def layer(self, document, layer_id=None):
         def find(node):
-            if str(node.uniqueId()) == layer_id:
+            if _node_id(node) == layer_id:
                 return node
             for child in node.childNodes():
                 found = find(child)
@@ -586,11 +747,11 @@ class CommandExecutor:
                 self.batch_context.accept_context(document, layer)
         except CommandError as error:
             return {"error": f"Generated layer attached, but execution stopped: {error}",
-                    "layer_id": str(layer.uniqueId()), "target_layer_id": str(target.uniqueId()),
+                    "layer_id": _node_id(layer), "target_layer_id": _node_id(target),
                     "independent_layer": True, "execution_started": True,
                     "outcome_uncertain": True, "retry_safe": False}
-        return {"status": "ok", "mode": "generated_layer", "layer_id": str(layer.uniqueId()),
-                "target_layer_id": str(target.uniqueId()), "independent_layer": True,
+        return {"status": "ok", "mode": "generated_layer", "layer_id": _node_id(layer),
+                "target_layer_id": _node_id(target), "independent_layer": True,
                 "history": "native layer attachment; target pixels and identity unchanged"}
 
     def select_path(self, document, path):
@@ -618,10 +779,10 @@ class CommandExecutor:
         return {"status": "ok", "bbox": [x, y, width, height]}
 
     def layer_info(self, node) -> Result:
-        return {"layer_id": str(node.uniqueId()), "name": node.name(), "type": node.type(),
+        return {"layer_id": _node_id(node), "name": node.name(), "type": node.type(),
                 "opacity": node.opacity() / 255, "visible": node.visible(), "blending_mode": node.blendingMode(),
                 "preserve_alpha": node.alphaLocked() if node.type() == "paintlayer" else None,
-                 "parent_id": str(node.parentNode().uniqueId()) if node.parentNode() else None}
+                 "parent_id": _node_id(node.parentNode()) if node.parentNode() else None}
 
     @staticmethod
     def check_unlocked(node, moving=None):
@@ -691,7 +852,7 @@ class CommandExecutor:
             document.waitForDone()
             node = children[-1] if children else document.activeNode()
             result = {"ungrouped_layer_id": params["layer_id"],
-                      "child_ids": [str(child.uniqueId()) for child in children]}
+                      "child_ids": [_node_id(child) for child in children]}
         else:
             target = source or active
             if params["above_id"]:
@@ -730,7 +891,7 @@ class CommandExecutor:
             self.batch_context.accept_context(document, node)
         document.waitForDone()
         current = document.activeNode()
-        return {"status": "ok", **result, "active_layer_id": str(current.uniqueId()) if current else None}
+        return {"status": "ok", **result, "active_layer_id": _node_id(current) if current else None}
 
     def layer_operation(self, command: Command) -> Result:
         try:
@@ -754,7 +915,7 @@ class CommandExecutor:
         except CommandError as error:
             return {"error": str(error), "execution_started": False,
                     "outcome_uncertain": False, "retry_safe": True}
-        layer_id = str(node.uniqueId())
+        layer_id = _node_id(node)
         try:
             match command.action:
                 case Action.DELETE_LAYER:
@@ -777,13 +938,13 @@ class CommandExecutor:
                     if loses_focus and current is not None and current in (lower, upper, survivor):
                         survivor = current
                     if survivor is not None:
-                        survivor = self.layer(document, str(survivor.uniqueId()))
+                        survivor = self.layer(document, _node_id(survivor))
                     if survivor is not None and current != survivor:
                         document.setActiveNode(survivor)
                     if self.batch_context is not None:
                         self.batch_context.accept_context(document, survivor if survivor is not None else current)
                     return {"status": "ok", "deleted_layer_id": layer_id,
-                            "active_layer_id": str(survivor.uniqueId()) if survivor else None}
+                            "active_layer_id": _node_id(survivor) if survivor else None}
                 case Action.MERGE_DOWN:
                     document.setActiveNode(node)
                     if self.batch_context is not None:
@@ -807,7 +968,7 @@ class CommandExecutor:
                     if self.batch_context is not None:
                         self.batch_context.accept_context(document, merged)
                     return {"status": "ok", **self.layer_info(merged), "merged_layer_id": layer_id,
-                            "active_layer_id": str(merged.uniqueId())}
+                            "active_layer_id": _node_id(merged)}
                 case unreachable:
                     assert_never(unreachable)
         except (CommandError, RuntimeError, ValueError, TypeError) as error:
@@ -987,6 +1148,18 @@ class CommandExecutor:
                     case Action.CLEAR | Action.FILL_SELECTION:
                         if command.action is Action.FILL_SELECTION and document.selection() is None:
                             raise CommandError("No active selection")
+                        if params.get("erase"):
+                            if node.alphaLocked():
+                                raise CommandError("Cannot erase an alpha-locked layer")
+                            selected = document.selection()
+                            if selected.width() <= 0 or selected.height() <= 0:
+                                raise CommandError("Selection is empty")
+                            clear = self.app.action("clear")
+                            if clear is None or not clear.isEnabled():
+                                raise CommandError("Clear selection action unavailable")
+                            clear.trigger()
+                            document.waitForDone()
+                            return {"status": "ok"}
                         path.addRect(QRectF(0, 0, document.width(), document.height()))
                         result = self.native_path(document, node, path, params, filled=True, outline=False)
                         result["semantics"] = "Native foreground fill respecting active selection, opacity and alpha lock; not a raw pixel replacement"
@@ -1023,15 +1196,15 @@ class CommandExecutor:
                         layers.append(self.layer_info(child))
                         visit(child)
                 visit(document.rootNode())
-                return {"status": "ok", "layers": layers, "root_id": str(document.rootNode().uniqueId()),
-                        "active_layer_id": str(document.activeNode().uniqueId()) if document.activeNode() else None}
+                return {"status": "ok", "layers": layers, "root_id": _node_id(document.rootNode()),
+                        "active_layer_id": _node_id(document.activeNode()) if document.activeNode() else None}
             case Action.SET_ACTIVE_LAYER:
                 document = self.document()
                 node = self.layer(document, params["layer_id"])
                 document.setActiveNode(node)
                 if self.batch_context is not None:
                     self.batch_context.accept_context(document, node)
-                return {"status": "ok", "layer_id": str(node.uniqueId())}
+                return {"status": "ok", "layer_id": _node_id(node)}
             case Action.SELECT_RECT | Action.SELECT_ELLIPSE | Action.SELECT_POLYGON:
                 document = self.document()
                 path = QPainterPath()

@@ -11,7 +11,7 @@ import (
 
 func isLegacy(action string) bool {
 	switch action {
-	case "health", "new_canvas", "set_color", "set_brush", "fill", "draw_shape", "undo", "redo", "clear", "save", "get_color_at", "list_brushes", "open_file":
+	case "health", "new_canvas", "set_color", "set_brush", "undo", "redo", "save", "get_color_at", "list_brushes", "open_file":
 		return true
 	default:
 		return false
@@ -69,16 +69,10 @@ func legacyText(command kritaclient.Command, result kritaclient.Object) string {
 			}
 		}
 		return fmt.Sprintf("Brush set: preset=%s, size=%s, opacity=%s", param("preset"), param("size"), opacity)
-	case "fill":
-		return fmt.Sprintf("Filled at (%s, %s) with radius %s", param("x"), param("y"), param("radius"))
-	case "draw_shape":
-		return fmt.Sprintf("Drew %s at (%s, %s)", param("shape"), param("x"), param("y"))
 	case "undo":
 		return "Undo requested; history change unverified"
 	case "redo":
 		return "Redo requested; history change unverified"
-	case "clear":
-		return "Active-layer native fill with " + param("color") + "; respects selection, opacity, and alpha lock"
 	case "save":
 		return "Saved to " + param("path")
 	case "get_color_at":

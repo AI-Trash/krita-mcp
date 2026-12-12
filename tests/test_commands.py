@@ -193,6 +193,9 @@ class NodeDouble:
         self.write_profiles = []
 
     def uniqueId(self):
+        return self
+
+    def toString(self):
         return self.uid
 
     def type(self):
@@ -493,6 +496,68 @@ class CommandTests(unittest.TestCase):
     def run_command(self, action, **params):
         return self.executor.execute({"action": action, "params": params})
 
+    def test_multi_path_expands_before_queue_and_maps_pressure(self):
+        stroke = {"action": "stroke", "params": {"paths": [[[0, 0], [50, 50]], [[50, 50, .6], [100, 100]]]}}
+        command = commands.prepare({"action": "batch", "params": {
+            "commands": [stroke, {"action": "get_current_brush"}],
+            "viewport": [10, 20, 20, 40], "coordinate_space": [100, 100]}})
+        self.assertEqual(command.children[1].params["points"][0], (20, 40, .6))
+        queue = bridge.CommandQueue()
+        pending = queue.submit(command)
+        queue.process_one(self.executor.begin)
+        self.assertEqual(len(self.node.calls), 1)
+        queue.process_one(self.executor.begin)
+        queue.process_one(self.executor.begin)
+        reply = command.response(pending.wait())
+        self.assertEqual(reply["completed"], 3)
+        self.assertEqual(reply["results"][0][0], 2)
+        self.assertIn("preset", reply["results"][0][1])
+        self.assertIn("warnings", reply)
+
+    def test_multi_path_prevalidates_and_preserves_failure_position(self):
+        path = [[2, 3], [4, 5]]
+        for args in ({"paths": [path, []]}, {"paths": [path], "points": path},
+                     {"paths": [path], "viewport": [0, 0, 20, 40]},
+                     {"paths": [path], "preview": {"region": [-1, 0, 20, 40]}}):
+            self.assertIn("error", self.run_command("stroke", **args))
+            self.assertFalse(self.node.calls)
+        command = commands.prepare({"action": "batch", "params": {"commands": [
+            {"action": "stroke", "params": {"paths": [path, path]}},
+            {"action": "stroke", "params": {"points": path, "layer_id": "missing"}}]}})
+        reply = command.response(self.executor.execute(command))
+        self.assertEqual((reply["completed"], reply["failed"], reply["partial"]), (2, 2, True))
+        self.assertFalse(reply["retry_safe"])
+        self.assertNotIn("results", reply)
+
+    def test_target_restores_active_layer_and_summary_on_success_and_failure(self):
+        previous = self.run_command("create_layer")["layer_id"]
+        command = commands.prepare({"action": "stroke", "params": {"points": [[1, 2], [3, 4]], "layer_id": "target"}})
+        self.assertEqual(command.response(self.executor.execute(command)), {"ok": True})
+        self.assertEqual(len(self.node.calls), 1)
+        self.assertEqual(self.document.activeNode().uid, previous)
+        self.node.fail_paint = True
+        self.assertIn("error", self.executor.execute(command))
+        self.assertEqual(self.document.activeNode().uid, previous)
+        listing = commands.prepare({"action": "list_layers"})
+        rows = listing.response(self.executor.execute(listing))
+        self.assertEqual(rows["active"], previous)
+        self.assertEqual(rows["layers"][0][:2], ["target", self.node.name()])
+
+    def test_preview_failure_does_not_reclassify_successful_paint(self):
+        command = commands.prepare({"action": "stroke", "params": {"points": [[0, 0], [3, 4]],
+                                    "preview": {"region": [159, 1, 4, 4]}}})
+        reply = command.response(self.executor.execute(command))
+        self.assertTrue(reply["ok"])
+        self.assertFalse(reply["retry_safe"])
+        self.assertIn("preview_error", reply)
+        self.assertEqual(len(self.node.calls), 1)
+
+    def test_erase_never_clears_the_whole_layer_without_a_selection(self):
+        self.assertIn("error", self.run_command("fill_selection", erase=True))
+        self.assertIn("error", self.run_command("fill_selection", erase=True, color="#ff0000"))
+        self.assertFalse(self.app.triggers)
+        self.assertFalse(self.node.calls)
+
     def test_default_stroke_uses_one_real_qt_path(self):
         result = self.run_command("stroke", points=[[10, 10], [20, 30], [40, 10]])
 
@@ -745,7 +810,7 @@ class CommandTests(unittest.TestCase):
 
             self.assertTrue(submitted)
             self.assertEqual(status, 200)
-            self.assertEqual(result["completed_count"], 520)
+            self.assertEqual(result["completed"], 520)
             self.assertEqual(len(result["results"]), 520)
         finally:
             queue.close()
@@ -1664,6 +1729,16 @@ class CommandTests(unittest.TestCase):
             self.assertIn("error", result)
             self.assertEqual(self.run_command("list_layers"), before)
 
+    def test_uuid_round_trip(self):
+        from PyQt5.QtCore import QUuid
+        uid = "5979982d-88d7-4d5e-82fb-b3f90ed2fb4a"
+        with patch.object(self.node, "uniqueId", return_value=QUuid(uid)):
+            listing = self.run_command("list_layers")
+            self.assertEqual(listing["active_layer_id"], uid)
+            self.assertEqual(listing["layers"][0]["layer_id"], uid)
+            self.assertEqual(self.run_command("set_active_layer", layer_id=uid)["layer_id"], uid)
+            self.assertIn("error", self.run_command("set_active_layer", layer_id=str(QUuid(uid))))
+
     def test_layers_preserve_ids_and_properties(self):
         created = self.run_command("create_layer", name="Overlay", blending_mode="overlay")
         layer_id = created["layer_id"]
@@ -1989,7 +2064,7 @@ class CommandTests(unittest.TestCase):
         preview.export_preview = export_preview
 
         with patch.dict(sys.modules, {preview.__name__: preview}):
-            result = self.run_command("get_canvas", show_grid=True, grid_spacing=20)
+            result = self.run_command("get_canvas", show_grid=True, grid_spacing=20, inline=False)
 
         self.assertEqual(result["path"], "output.png")
         self.assertEqual(calls[0][1], "canvas.png")

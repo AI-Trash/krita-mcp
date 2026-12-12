@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/AI-Trash/krita-mcp/internal/kritaclient"
@@ -52,9 +53,20 @@ func New(implementation *mcp.Implementation, client *kritaclient.Client) *mcp.Se
 }
 
 func structured(result kritaclient.Object) (*mcp.CallToolResult, error) {
+	var png []byte
+	if raw, ok := result["_png"]; ok {
+		delete(result, "_png")
+		if err := json.Unmarshal(raw, &png); err != nil {
+			return nil, fmt.Errorf("decode preview: %w", err)
+		}
+	}
 	encoded, err := json.Marshal(result)
 	if err != nil {
 		return nil, err
 	}
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}, StructuredContent: result}, nil
+	content := []mcp.Content{&mcp.TextContent{Text: string(encoded)}}
+	if len(png) > 0 {
+		content = append(content, &mcp.ImageContent{MIMEType: "image/png", Data: png})
+	}
+	return &mcp.CallToolResult{Content: content, StructuredContent: result}, nil
 }

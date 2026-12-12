@@ -55,7 +55,27 @@ func Parse(action string, raw json.RawMessage) (Command, error) {
 	if err := json.Unmarshal(params, &fields); err != nil {
 		return Command{}, fmt.Errorf("decode parameters: %w", err)
 	}
+	if (fields["viewport"] == nil) != (fields["coordinate_space"] == nil) {
+		return Command{}, invalid("viewport", "provide both viewport and coordinate_space")
+	}
+	if raw := fields["preview"]; len(raw) > 0 && raw[0] == '{' {
+		var options struct {
+			Region [4]int
+			Scale  float64
+		}
+		if err := json.Unmarshal(raw, &options); err != nil {
+			return Command{}, invalid("preview", "invalid region")
+		}
+		x, y, w, h := options.Region[0], options.Region[1], options.Region[2], options.Region[3]
+		if x < 0 || y < 0 || x > 1e9 || y > 1e9 || w > 32768 || h > 32768 || w*h > 16_000_000 {
+			return Command{}, invalid("preview", "invalid dimensions")
+		}
+	}
 	switch action {
+	case "fill_selection":
+		if string(fields["erase"]) == "true" && (fields["color"] != nil || string(fields["preserve_alpha"]) == "true") {
+			return Command{}, invalid("erase", "cannot use color or preserve_alpha")
+		}
 	case "get_canvas_region":
 		var region struct{ Width, Height int }
 		if err := json.Unmarshal(params, &region); err != nil {
@@ -78,6 +98,12 @@ func Parse(action string, raw json.RawMessage) (Command, error) {
 				return Command{}, &BatchError{invalid("commands", fmt.Sprintf("Invalid batch action at index %d: %s", index, entry.Action))}
 			}
 			child, err := Parse(entry.Action, entry.Params)
+			if err == nil {
+				var values Object
+				if err = json.Unmarshal(entry.Params, &values); err == nil && (values["preview"] != nil || values["result_mode"] != nil || values["inline"] != nil) {
+					err = invalid("params", "preview, inline and result_mode belong on the outer call only")
+				}
+			}
 			if err != nil {
 				return Command{}, &BatchError{fmt.Errorf("Invalid batch parameters at index %d: %w", index, err)}
 			}
@@ -93,13 +119,24 @@ func Parse(action string, raw json.RawMessage) (Command, error) {
 		}
 		fields["commands"] = encoded
 	case "stroke":
+		if (fields["paths"] == nil) == (fields["points"] == nil) {
+			return Command{}, invalid("points", "provide exactly one of points and paths")
+		}
 		if string(fields["curve"]) == `"bezier"` {
-			var points []json.RawMessage
-			if err := json.Unmarshal(fields["points"], &points); err != nil {
-				return Command{}, fmt.Errorf("decode points: %w", err)
+			paths := []json.RawMessage{fields["points"]}
+			if fields["paths"] != nil {
+				if err := json.Unmarshal(fields["paths"], &paths); err != nil {
+					return Command{}, err
+				}
 			}
-			if len(points) < 4 || (len(points)-1)%3 != 0 {
-				return Command{}, invalid("points", "Cubic Bezier strokes require 3n+1 points, with n >= 1")
+			for _, path := range paths {
+				var points []json.RawMessage
+				if err := json.Unmarshal(path, &points); err != nil {
+					return Command{}, err
+				}
+				if len(points) < 4 || (len(points)-1)%3 != 0 {
+					return Command{}, invalid("points", "Cubic Bezier strokes require 3n+1 points, with n >= 1")
+				}
 			}
 		}
 	case "fill_polygon", "gradient_polygon":

@@ -8,13 +8,14 @@ The public keyword signature is fixed by the command integration contract.
 
 from __future__ import annotations
 
+from base64 import b64encode
 import math
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Final, Protocol
 
-from PyQt5.QtCore import QRect, Qt
+from PyQt5.QtCore import QBuffer, QIODevice, QRect, Qt
 from PyQt5.QtGui import QColor, QColorSpace, QFont, QImage, QImageReader, QPainter
 
 if TYPE_CHECKING:
@@ -48,6 +49,31 @@ def validate_dimensions(width: int, height: int) -> None:
     if (not 1 <= width <= MAX_SIDE or not 1 <= height <= MAX_SIDE
             or width * height > MAX_PIXELS):
         raise PreviewError("Image exceeds preview limits: 16M pixels, 32768px per side")
+
+
+def inline_image(*, filename=None, document=None, node=None, region=None, scale=1):
+    """Encode one bounded PNG. Do not let the Go client read arbitrary paths."""
+    if filename is not None:
+        image = QImage(filename)
+        if image.isNull():
+            raise PreviewError("Unable to read exported preview")
+    else:
+        x, y, w, h = region or (0, 0, document.width(), document.height())
+        validate_dimensions(w, h)
+        if x + w > document.width() or y + h > document.height():
+            raise PreviewError("Preview region is outside canvas")
+        pixels = bytes(node.projectionPixelData(x, y, w, h))
+        if len(pixels) != 4 * w * h:
+            raise PreviewError("Incomplete region pixels")
+        image = QImage(pixels, w, h, 4 * w, QImage.Format_ARGB32)
+    factor = min(scale, 1536 / max(image.width(), image.height()))
+    if factor != 1:
+        image = image.scaled(max(1, round(image.width() * factor)), max(1, round(image.height() * factor)),
+                             Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    buffer = QBuffer()
+    if not buffer.open(QIODevice.WriteOnly) or not image.save(buffer, "PNG"):
+        raise PreviewError("Cannot encode inline PNG")
+    return {"_png": b64encode(buffer.data()).decode("ascii"), "preview_size": [image.width(), image.height()]}
 
 
 def _read_image(path: Path, dimensions: tuple[int, int]) -> QImage:

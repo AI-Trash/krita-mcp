@@ -90,6 +90,14 @@ func (c *Client) Send(ctx context.Context, command Command) Object {
 	switch command.action {
 	case "batch":
 		client = c.batch
+	case "stroke":
+		var shape struct{ Paths json.RawMessage }
+		if err := json.Unmarshal(command.params, &shape); err != nil {
+			return ErrorResult(err.Error())
+		}
+		if shape.Paths != nil {
+			client = c.batch
+		}
 	case "get_canvas", "get_canvas_region", "preview_brush", "save":
 		client = c.slow
 	}

@@ -40,7 +40,7 @@ func makeContracts() map[string]*Schema {
 	gradient["gradient_type"] = defaulted(enumeration("linear", "radial"), `"linear"`)
 	gradient["direction"] = defaulted(coordinate, "0.0")
 	rect := object(map[string]*Schema{"x": integer, "y": integer, "width": positiveInt, "height": positiveInt}, "x", "y", "width", "height")
-	return map[string]*Schema{
+	schemas := map[string]*Schema{
 		"new_canvas": object(map[string]*Schema{
 			"width": defaulted(positiveInt, "800"), "height": defaulted(positiveInt, "600"),
 			"name": defaulted(text, `"New Canvas"`), "background": defaulted(color, `"#1a1a2e"`),
@@ -54,7 +54,8 @@ func makeContracts() map[string]*Schema {
 			"color": nullable(color), "opacity": nullable(unit), "smooth": defaulted(flag, "true"),
 			"curve": nullable(enumeration("linear", "bezier")), "taper_start": defaulted(unit, "0.0"),
 			"taper_end": defaulted(unit, "0.0"), "preserve_alpha": defaulted(flag, "false"),
-		}, "points"),
+			"paths": {Type: "array", MinItems: 1, Items: strokePoints},
+		}),
 		"fill": object(map[string]*Schema{"x": integer, "y": integer, "radius": defaulted(positiveInt, "50")}, "x", "y"),
 		"draw_shape": object(map[string]*Schema{
 			"shape": enumeration("rectangle", "ellipse", "line"), "x": integer, "y": integer,
@@ -74,7 +75,7 @@ func makeContracts() map[string]*Schema {
 			"grid_spacing":        defaulted(&Schema{Type: "integer", Minimum: pointer(8.0), Maximum: pointer(32768.0)}, "100"),
 			"diff_with_reference": nullable(nonempty),
 		}),
-		"undo": object(nil), "redo": object(nil), "list_layers": object(nil),
+		"undo": object(nil), "redo": object(nil), "list_layers": object(map[string]*Schema{}),
 		"deselect": object(nil), "get_current_brush": object(nil),
 		"clear":        object(map[string]*Schema{"color": defaulted(color, `"#1a1a2e"`)}),
 		"save":         object(map[string]*Schema{"path": nonempty}, "path"),
@@ -114,6 +115,29 @@ func makeContracts() map[string]*Schema {
 			"action": nonempty, "params": {Type: "object"},
 		}, "action", "params")}}, "commands"),
 	}
+	region := &Schema{Type: "array", PrefixItems: []*Schema{integer, integer, positiveInt, positiveInt}, MinItems: 4, MaxItems: 4}
+	feedback := &Schema{AnyOf: []*Schema{enumeration("canvas", "layer"), flag, object(map[string]*Schema{
+		"region": region, "scale": {Type: "number", Minimum: pointer(.1), Maximum: pointer(8.0)}, "layer_id": nonempty,
+	}, "region")}}
+	mode := enumeration("summary", "errors", "full")
+	for _, action := range []string{"stroke", "fill", "draw_shape", "fill_selection", "clear", "fill_polygon", "gradient_polygon", "batch"} {
+		fields := schemas[action].Properties
+		fields["result_mode"], fields["preview"] = mode, feedback
+		if action != "batch" {
+			fields["layer_id"] = nonempty
+		}
+	}
+	for _, action := range []string{"stroke", "fill_polygon", "gradient_polygon", "select_polygon", "batch"} {
+		fields := schemas[action].Properties
+		fields["viewport"] = &Schema{Type: "array", PrefixItems: []*Schema{coordinate, coordinate, positive, positive}, MinItems: 4, MaxItems: 4}
+		fields["coordinate_space"] = &Schema{Type: "array", Items: positive, MinItems: 2, MaxItems: 2}
+	}
+	for _, action := range []string{"get_canvas", "get_canvas_region", "preview_brush"} {
+		schemas[action].Properties["inline"] = flag
+	}
+	schemas["fill_selection"].Properties["erase"] = flag
+	schemas["list_layers"].Properties["result_mode"] = enumeration("summary", "full")
+	return schemas
 }
 
 func InputSchema(action string) *Schema {

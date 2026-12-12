@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 Json: TypeAlias = str | int | float | bool | None | list["Json"] | dict[str, "Json"]
 Result: TypeAlias = dict[str, Json]
-VERSION: Final = "0.5.0"
+VERSION: Final = "0.6.0"
 MAX_PENDING: Final = 32
 
 
@@ -288,4 +288,6 @@ class PaintRequestHandler(BaseHTTPRequestHandler):
             self.send_json_response({"error": str(error)}, 503)
             return
         result = request.wait()
+        if hasattr(command, "response"):
+            result = command.response(result)
         self.send_json_response(result, 500 if "error" in result else 200)

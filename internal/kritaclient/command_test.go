@@ -52,6 +52,20 @@ func TestParse_whenContractInputs(t *testing.T) {
 	}
 }
 
+func TestRejectAmbiguousOrInvalidPathsBeforeSending(t *testing.T) {
+	for _, args := range []string{
+		`{}`,
+		`{"paths":[]}`,
+		`{"points":[[0,0],[1,1]],"paths":[[[0,0],[1,1]]]}`,
+		`{"curve":"bezier","paths":[[[0,0],[1,1],[2,2],[3,3]],[[1,1],[2,2]]]}`,
+		`{"points":[[0,0],[1,1]],"coordinate_space":[100,100]}`,
+		`{"points":[[0,0],[1,1]],"preview":{"region":[0,0,5000,5000]}}`,
+	} {
+		if _, err := ParseTool("stroke", json.RawMessage(args)); err == nil {
+			t.Errorf("accepted %s", args)
+		}
+	}
+}
 func TestParse_whenPointCountExceedsPerOperationLimit(t *testing.T) {
 	params := json.RawMessage(`{"points":[` + strings.Repeat(`[0,0],`, 4096) + `[1,1]]}`)
 	_, err := Parse("stroke", params)
