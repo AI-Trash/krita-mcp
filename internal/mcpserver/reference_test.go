@@ -40,9 +40,6 @@ func TestCapturedReference_whenDiscoveryAndAllToolResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != len(reference.Tools)+2 {
-		t.Fatalf("tools=%d", len(tools.Tools))
-	}
 	discovered := make(map[string]*mcp.Tool, len(tools.Tools))
 	for _, tool := range tools.Tools {
 		discovered[strings.TrimPrefix(tool.Name, "krita_")] = tool

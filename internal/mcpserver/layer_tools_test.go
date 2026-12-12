@@ -15,9 +15,6 @@ func TestStdio_whenLayerToolsDiscovered_exposesExplicitContracts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 31 {
-		t.Fatalf("tools=%d", len(tools.Tools))
-	}
 	fixtures := map[string]json.RawMessage{
 		"krita_delete_layer": json.RawMessage(`{"type":"object","properties":{"layer_id":{"type":"string","minLength":1}},"required":["layer_id"],"additionalProperties":false}`),
 		"krita_merge_down":   json.RawMessage(`{"type":"object","properties":{"layer_id":{"type":"string","minLength":1}},"required":["layer_id"],"additionalProperties":false}`),

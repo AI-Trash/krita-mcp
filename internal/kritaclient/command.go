@@ -56,6 +56,14 @@ func Parse(action string, raw json.RawMessage) (Command, error) {
 		return Command{}, fmt.Errorf("decode parameters: %w", err)
 	}
 	switch action {
+	case "get_canvas_region":
+		var region struct{ Width, Height int }
+		if err := json.Unmarshal(params, &region); err != nil {
+			return Command{}, fmt.Errorf("decode preview region: %w", err)
+		}
+		if region.Width*region.Height > 16_000_000 {
+			return Command{}, invalid("width", "Preview region exceeds 16M pixels")
+		}
 	case "batch":
 		var entries []struct {
 			Action string          `json:"action"`

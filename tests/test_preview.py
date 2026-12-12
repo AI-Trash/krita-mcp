@@ -232,7 +232,7 @@ class PreviewTests(unittest.TestCase):
 
     def test_limits_when_large_document_dense_grid_or_tiny_labels_fail(self) -> None:
         with self.assertRaises(preview.PreviewError):
-            preview._dimensions(4001, 4000)
+            preview.validate_dimensions(4001, 4000)
         wide = QImage(32768, 1, QImage.Format_RGBA8888)
         with self.assertRaisesRegex(preview.PreviewError, "2048-line"):
             preview.export_preview(ImageDocument(wide), "preview.png", output_dir=self.output,

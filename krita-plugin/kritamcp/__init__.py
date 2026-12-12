@@ -12,6 +12,8 @@ SERVER_PORT = int(os.environ.get("KRITA_MCP_PORT", "5678"))
 if not 1 <= SERVER_PORT <= 65535:
     raise ValueError("KRITA_MCP_PORT must be in 1..65535")
 CANVAS_OUTPUT_DIR = os.path.expanduser("~/krita-mcp-output")
+IDLE_INTERVAL_MS = 25
+BATCH_INTERVAL_MS = 1
 
 
 class ServerThread(QThread):
@@ -60,10 +62,16 @@ class KritaMCPExtension(Extension):
             self.server_thread.start()
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.process_commands)
-            self.timer.start(25)
+            self.timer.start(IDLE_INTERVAL_MS)
 
     def process_commands(self):
-        self.queue.process_one(self.executor.begin)
+        if not self.queue.process_one(self.executor.begin) or self.closed:
+            return
+        # Keep one child per event-loop turn. Only a suspended batch needs
+        # a fast next tick; idle polling must not wake Krita every millisecond.
+        interval = BATCH_INTERVAL_MS if self.queue.active is not None else IDLE_INTERVAL_MS
+        if self.timer.interval() != interval:
+            self.timer.setInterval(interval)
 
     def cleanup(self):
         if self.closed:

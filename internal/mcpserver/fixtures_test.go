@@ -19,7 +19,8 @@ import (
 )
 
 var toolArguments = map[string]json.RawMessage{
-	"health": json.RawMessage(`{}`), "new_canvas": json.RawMessage(`{}`),
+	"get_canvas_region": json.RawMessage(`{"x":8,"y":16,"width":64,"height":32,"layer_id":"layer-1"}`),
+	"health":            json.RawMessage(`{}`), "new_canvas": json.RawMessage(`{}`),
 	"set_color": json.RawMessage(`{"color":"#123456"}`), "set_brush": json.RawMessage(`{"preset":"Basic","size":20,"opacity":0.8}`),
 	"stroke": json.RawMessage(`{"points":[[1.25,2.5,0.25],[20,20]],"curve":"linear"}`),
 	"fill":   json.RawMessage(`{"x":20,"y":30}`), "draw_shape": json.RawMessage(`{"shape":"rectangle","x":20,"y":30}`),

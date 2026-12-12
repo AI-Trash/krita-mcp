@@ -18,7 +18,7 @@ from PyQt5.QtCore import QRect, Qt
 from PyQt5.QtGui import QColor, QColorSpace, QFont, QImage, QImageReader, QPainter
 
 if TYPE_CHECKING:
-    from krita import InfoObject
+    from krita import InfoObject, Node
 
 MAX_PIXELS: Final = 16_000_000
 MAX_SIDE: Final = 32_768
@@ -44,7 +44,7 @@ class PreviewDocument(Protocol):
     def exportImage(self, filename: str, exportConfiguration: InfoObject) -> bool: ...
 
 
-def _dimensions(width: int, height: int) -> None:
+def validate_dimensions(width: int, height: int) -> None:
     if (not 1 <= width <= MAX_SIDE or not 1 <= height <= MAX_SIDE
             or width * height > MAX_PIXELS):
         raise PreviewError("Image exceeds preview limits: 16M pixels, 32768px per side")
@@ -57,7 +57,7 @@ def _read_image(path: Path, dimensions: tuple[int, int]) -> QImage:
     size = reader.size()
     if not reader.canRead() or not size.isValid():
         raise PreviewError(f"Invalid or unreadable image: {path}: {reader.errorString()}")
-    _dimensions(size.width(), size.height())
+    validate_dimensions(size.width(), size.height())
     if (size.width(), size.height()) != dimensions:
         raise PreviewError(f"Image dimensions must be exactly {dimensions[0]}x{dimensions[1]}: {path}")
     image = reader.read()
@@ -68,6 +68,18 @@ def _read_image(path: Path, dimensions: tuple[int, int]) -> QImage:
     if converted.isNull():
         raise PreviewError("Could not allocate preview image")
     return converted
+
+
+def _preview_path(output_dir: str | Path, filename: str) -> Path:
+    if (not isinstance(filename, str) or not filename or len(filename) > 200
+            or any(character in filename for character in ("/", "\\", ":"))
+            or any(ord(character) < 32 for character in filename)
+            or filename.startswith(".")):
+        raise PreviewError("filename must be a PNG basename, not an absolute path or traversal")
+    name = Path(filename)
+    if name.suffix and name.suffix.lower() != ".png":
+        raise PreviewError("filename must have a .png extension")
+    return Path(output_dir).expanduser().resolve() / (filename if name.suffix else filename + ".png")
 
 
 def _heatmap(image: QImage, reference: QImage) -> QImage:
@@ -130,6 +142,29 @@ def _grid(image: QImage, spacing: int) -> None:
         painter.end()
 
 
+def export_region(doc: PreviewDocument, node: Node, *, output_dir: str | Path, filename: str,
+                  x: int, y: int, width: int, height: int, layer_id: str | None) -> dict[str, str | int | None]:
+    """Read only the requested BGRA projection, without changing layer visibility."""
+    validate_dimensions(width, height)
+    if x < 0 or y < 0 or x + width > doc.width() or y + height > doc.height():
+        raise PreviewError("Preview region is outside canvas")
+    path = _preview_path(output_dir, filename)
+    if doc.fileName() and path.resolve() == Path(doc.fileName()).resolve():
+        raise PreviewError("Preview output cannot overwrite the source document")
+    pixels = bytes(node.projectionPixelData(x, y, width, height))
+    if len(pixels) != 4 * width * height:
+        raise PreviewError("Incomplete region pixels")
+    image = QImage(pixels, width, height, width * 4, QImage.Format_ARGB32)
+    image.setColorSpace(QColorSpace(QColorSpace.SRgb))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".preview-", dir=path.parent) as temporary:
+        raw_path = Path(temporary) / "region.png"
+        if not image.save(str(raw_path), "PNG"):
+            raise PreviewError("Could not save region preview")
+        os.replace(raw_path, path)
+    return {"path": str(path), "x": x, "y": y, "width": width, "height": height, "layer_id": layer_id}
+
+
 def export_preview(doc: PreviewDocument, filename: str, *, output_dir: str | Path,
                    show_grid: bool = False, grid_spacing: float = 100,
                    diff_with_reference: str | Path | None = None) -> dict[str, str | int]:
@@ -140,26 +175,18 @@ def export_preview(doc: PreviewDocument, filename: str, *, output_dir: str | Pat
     """
     from krita import InfoObject
 
-    if (not isinstance(filename, str) or not filename or len(filename) > 200
-            or any(character in filename for character in ("/", "\\", ":"))
-            or any(ord(character) < 32 for character in filename)
-            or filename in (".", "..") or filename.startswith(".")):
-        raise PreviewError("filename must be a PNG basename, not an absolute path or traversal")
-    name = Path(filename)
-    if name.suffix and name.suffix.lower() != ".png":
-        raise PreviewError("filename must have a .png extension")
+    path = _preview_path(output_dir, filename)
     if type(show_grid) is not bool:
         raise PreviewError("show_grid must be boolean")
     if (type(grid_spacing) not in (int, float) or not 8 <= grid_spacing <= MAX_SIDE
             or not math.isfinite(grid_spacing) or int(grid_spacing) != grid_spacing):
         raise PreviewError("grid_spacing must be a finite integer in 8..32768 pixels")
     width, height = doc.width(), doc.height()
-    _dimensions(width, height)
+    validate_dimensions(width, height)
     spacing = int(grid_spacing)
     if show_grid and math.ceil(width / spacing) + math.ceil(height / spacing) > MAX_GRID_LINES:
         raise PreviewError("Grid exceeds the 2048-line limit; increase grid_spacing")
-    directory = Path(output_dir).expanduser().resolve()
-    path = directory / (filename if name.suffix else filename + ".png")
+    directory = path.parent
     diff_path = path.with_name(path.stem + "_diff.png")
     destinations = (path, diff_path) if diff_with_reference is not None else (path,)
     source_name = doc.fileName()

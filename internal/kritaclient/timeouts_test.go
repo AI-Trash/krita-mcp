@@ -51,7 +51,7 @@ func TestTimeoutPolicy_whenNormalSlowHealthAndBatch(t *testing.T) {
 }
 
 func TestSend_whenResponseStalls_onlyBatchWaits(t *testing.T) {
-	for _, action := range []string{"undo", "save", "get_canvas", "batch"} {
+	for _, action := range []string{"undo", "save", "get_canvas", "get_canvas_region", "batch"} {
 		t.Run(action, func(t *testing.T) {
 			release := make(chan struct{})
 			started := make(chan struct{})
@@ -66,6 +66,9 @@ func TestSend_whenResponseStalls_onlyBatchWaits(t *testing.T) {
 			client.ordinary = newHTTP(10 * time.Millisecond)
 			client.slow = newHTTP(10 * time.Millisecond)
 			params := json.RawMessage(`{}`)
+			if action == "get_canvas_region" {
+				params = json.RawMessage(`{"x":0,"y":0,"width":32,"height":32}`)
+			}
 			if action == "save" {
 				params = json.RawMessage(`{"path":"art.kra"}`)
 			}

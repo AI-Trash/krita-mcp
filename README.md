@@ -12,14 +12,14 @@ MCP client -> krita-mcp (Go stdio binary) -> loopback HTTP -> Krita Python plugi
 ```
 
 - `cmd/krita-mcp/`: standalone Go entrypoint (`krita-mcp` for stdio MCP, `krita-mcp --version` for build info).
-- `internal/mcpserver/`: 31 `krita_` MCP tool registrations, schemas, and legacy string or structured JSON result formatting.
+- `internal/mcpserver/`: 32 `krita_` MCP tool registrations, schemas, and legacy string or structured JSON result formatting.
 - `internal/kritaclient/`: strict Go command/batch validation and single-attempt loopback `net/http` transport.
 - `krita-plugin/kritamcp/`: HTTP handoff and native painting on Krita's GUI thread,
   geometry preparation, generated polygon layers and selection masking, and preview export.
 
 All 15 original tool names and the previous 14 extended tools (polygons, layers,
 selections, current-brush inspection, and batches) preserve their MCP schemas and
-wire contracts. Two additional tools delete layers and merge layers down.
+wire contracts. Additional tools delete layers, merge layers down and inspect regions.
 External Python server modules (`server.py`, `krita_mcp`, `krita_client`, and
 `requirements.txt`) were intentionally removed in favor of the standalone Go binary.
 No model calls are made by the server, and no API keys are required.
@@ -104,7 +104,7 @@ For Claude Desktop or another stdio MCP client, pass the absolute executable pat
 
 The server communicates with the plugin using `POST /` and
 `{"action": "stroke", "params": {...}}`. `GET /health` and `GET /info` report
-plugin health/version and capabilities; the current base plugin version is `0.3.1`.
+plugin health/version and capabilities; the current base plugin version is `0.4.0`.
 The HTTP bridge rejects every request carrying an `Origin` header and requires
 `Content-Type: application/json` for command POSTs. Browser access is not supported.
 These restrictions do not authenticate callers: local processes remain
@@ -158,6 +158,7 @@ views of other documents are allowed.
 | `krita_fill_selection` | `color=None, preserve_alpha=False`: native active-layer fill; requires selection |
 | `krita_get_current_brush` | Return `preset`, native `size`, and `opacity` |
 | `krita_get_canvas` | `filename='canvas.png', show_grid=False, grid_spacing=100, diff_with_reference=None` |
+| `krita_get_canvas_region` | `x, y, width, height, layer_id=None, filename='region.png'`: preview a canvas rectangle or a single layer/group projection |
 | `krita_save` | `path`: `.kra` document save or image export |
 | `krita_open_file` | `path`: open supported existing document/image |
 | `krita_get_color_at` | `x, y`: sample document projection |
@@ -244,12 +245,23 @@ dimensions. Diff compares ungridded 8-bit sRGB RGBA: black is identical; red sho
 maximum channel error (minimum visible intensity 48). Untagged references are
 assumed sRGB. Source documents and reference images are protected from overwrite.
 
+`krita_get_canvas_region` reads only the requested rectangle at native resolution.
+Use integer canvas coordinates, positive dimensions and a PNG basename. The rectangle
+must fit inside the canvas; preview limits apply to the rectangle, not the whole canvas.
+It returns `path`, `x`, `y`, `width`, `height` and `layer_id` (null for the canvas).
+Pass an ID from `krita_list_layers` to read that node's projection without changing
+visibility, selection or focus. This is not a simulation of compositing over other
+layers. Use distinct filenames for multiple previews. Region reads require standard
+sRGB (`sRGB-elle-V2-srgbtrc.icc`) RGBA/U8; use `krita_get_canvas` for other profiles.
+
 Both client and plugin validate all batch payloads before mutation. Submit the
 complete batch in one `action="batch"`, `params.commands` request: there is no
 total command-count or aggregate work budget, client-side chunking, job API, or
 automatic retry. Only the plugin schedules incremental execution on Krita's main
 thread, resuming the active batch across QTimer ticks without interleaving other
-commands. A document/view/layer context change stops the batch and reports its
+commands. While a batch is active the timer requests a 1 ms interval rather
+than the idle 25 ms. Each turn still executes at most one child; actual timing
+depends on native work and GUI load. A document/view/layer context change stops the batch and reports its
 completed prefix. Individual native paint calls cannot pause and are not split into
 smaller strokes; they can still block the GUI until they finish. Runtime execution
 is sequential, **not atomic**: there is no atomic parameter, snapshot,
@@ -267,7 +279,7 @@ batch context changes; unrelated document/view/layer changes still stop a batch.
 
 Only batch requests have **no HTTP read timeout**, so long native work can finish.
 Their connect and write timeouts stay finite (120 seconds).
-Client export/save (`get_canvas` and `save`) timeouts are **120 seconds**, ordinary
+Client export/save (`get_canvas`, `get_canvas_region` and `save`) timeouts are **120 seconds**, ordinary
 commands **30 seconds**, and `health`/`info` **5 seconds**. These Go HTTP client
 timeouts are fixed per command category, with no connection-pool wait limit or
 runtime timeout override.
@@ -364,7 +376,7 @@ Batch action names **omit** `krita_` and each entry includes `params`:
 
 ## Versioning and Releases
 
-The root [`version`](version) file holds a single-line stable SemVer base (`0.3.1`,
+The root [`version`](version) file holds a single-line stable SemVer base (`0.4.0`,
 without a `v` prefix or prerelease/build suffix). The development
 [snapshot prerelease](https://github.com/AI-Trash/krita-mcp/releases/tag/snapshot)
 has been published; stable release publication is still pending.

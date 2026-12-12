@@ -1933,6 +1933,50 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(calls[0][2]["show_grid"], True)
         self.assertEqual(self.document.events, [])
 
+    def test_region_reads_only_requested_layer_pixels_without_changing_focus(self):
+        from PyQt5.QtGui import QImage
+        with tempfile.TemporaryDirectory() as directory:
+            self.executor.output_dir = directory
+            self.node.region = (3, 5, 1, 1)
+            self.node.pixels = bytes((19, 37, 71, 128))
+            self.node.setVisible(False)
+            with patch.object(self.node, "projectionPixelData", wraps=self.node.projectionPixelData) as read:
+                result = self.run_command("get_canvas_region", layer_id="target", x=3, y=5, width=1, height=1)
+                read.assert_called_once_with(3, 5, 1, 1)
+            self.assertEqual(QImage(result["path"]).pixelColor(0, 0).getRgb(), (71, 37, 19, 128))
+            self.assertFalse(self.node.visible())
+            self.assertIs(self.document.activeNode(), self.node)
+            result = self.run_command("get_canvas_region", x=159, y=99, width=1, height=1, filename="edge")
+            self.assertIsNone(result["layer_id"])
+            self.assertEqual(QImage(result["path"]).pixelColor(0, 0).alpha(), 0)
+
+    def test_region_rejects_invalid_geometry_before_batch_mutation(self):
+        for fields in ({"x": -1}, {"y": False}, {"width": 0}, {"height": 1.5}, {"filename": "../x"},
+                       {"width": 4001, "height": 4000}, {"width": 32769}):
+            params = dict(x=0, y=0, width=1, height=1) | fields
+            with self.subTest(fields=fields):
+                result = self.run_command("batch", commands=[{"action": "undo"},
+                                                             {"action": "get_canvas_region", "params": params}])
+                self.assertIn("error", result)
+                self.assertFalse(result["execution_started"])
+                self.assertEqual(self.app.triggers, [])
+
+    def test_region_preserves_source_and_rejects_invalid_reads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.executor.output_dir = directory
+            source = Path(directory) / "region.png"
+            source.write_bytes(b"original")
+            self.document.filename = str(source)
+            params = dict(x=0, y=0, width=1, height=1)
+            with patch.object(self.document.root, "projectionPixelData", return_value=b"") as read:
+                for fields in ({}, {"filename": "other", "x": 160}, {"layer_id": "absent"}):
+                    self.assertIn("error", self.run_command("get_canvas_region", **(params | fields)))
+                read.assert_not_called()
+                self.assertIn("error", self.run_command("get_canvas_region", **params, filename="other"))
+                read.assert_called_once()
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertEqual(list(Path(directory).iterdir()), [source])
+
     def test_preview_path_traversal_is_rejected(self):
         result = self.run_command("get_canvas", filename="../escape.png")
 

@@ -8,7 +8,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestStdio_whenBuiltBinary_all31ToolsRoundTrip(t *testing.T) {
+func TestStdio_whenBuiltBinary_allToolsRoundTrip(t *testing.T) {
 	plugin := newPlugin(t)
 	session := connectBinary(t, plugin, buildBinary(t))
 	info := session.InitializeResult().ServerInfo
@@ -19,7 +19,7 @@ func TestStdio_whenBuiltBinary_all31ToolsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 31 {
+	if len(tools.Tools) != len(toolArguments) {
 		t.Fatalf("tools=%d", len(tools.Tools))
 	}
 	for _, tool := range tools.Tools {
@@ -71,6 +71,9 @@ func TestTools_whenInvalidInputs_preventHTTP(t *testing.T) {
 		{"gradient_polygon", `{"points":[[0,0],[1,0],[0,1]],"color":"#000","gradient_end_color":"#fff","preserve_alpha":true}`},
 		{"health", `{"extra":1}`}, {"new_canvas", `{"width":true}`},
 		{"set_layer_properties", `{"opacity":"0.5"}`},
+		{"get_canvas_region", `{"x":-1,"y":0,"width":2,"height":2}`},
+		{"get_canvas_region", `{"x":0,"y":0,"width":4001,"height":4000}`},
+		{"get_canvas_region", `{"x":0,"y":0,"width":1,"height":1,"layer_id":""}`},
 	} {
 		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_" + example.action, Arguments: json.RawMessage(example.arguments)})
 		if err != nil || !result.IsError {

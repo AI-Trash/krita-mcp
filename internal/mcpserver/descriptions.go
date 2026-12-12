@@ -14,6 +14,7 @@ var descriptions = map[string]string{
 	"clear":                "Native active-layer fill respecting selection, opacity and alpha lock, not raw replacement.",
 	"save":                 "Save/export the active document to an explicit local path, allowing 120 seconds.",
 	"get_color_at":         "Sample the document projection at integer canvas pixel (x,y).",
+	"get_canvas_region":    "Export an in-bounds integer canvas rectangle as a native-size PNG, optionally from one layer or group projection by layer_id. Does not toggle visibility or change focus. Requires standard sRGB RGBA/U8; max 16M pixels. Use a distinct filename per batch preview.",
 	"list_brushes":         "List native brush presets by partial name, with a positive result limit.",
 	"open_file":            "Open an existing local .kra, .png, .jpg or other Krita-supported file.",
 	"fill_polygon":         "Fill a closed polygon of 3..4096 canvas [x,y] vertices, optionally Catmull-Rom smoothed. Null color uses foreground. Zero feather paints the active layer; feather 0..256 pixels creates and activates an independent layer and returns layer_id. preserve_alpha=True is invalid for feathered fills. Generated pixels clip to selection, never automatically merge.",

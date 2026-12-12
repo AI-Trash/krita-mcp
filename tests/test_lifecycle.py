@@ -70,9 +70,11 @@ def probe(mode):
         def after_tick():
             observations.append(adapter.view.foreground.name())
             if len(observations) == 1:
+                assert extension.timer.interval() == plugin.BATCH_INTERVAL_MS
                 assert request.state.name == "RUNNING" and pending.state.name == "QUEUED"
                 QTimer.singleShot(0, observe_turn)
             if request.state.name == "COMPLETE":
+                assert extension.timer.interval() == plugin.IDLE_INTERVAL_MS
                 application.quit()
         extension.timer.timeout.connect(after_tick)
         extension.timer.start(10)

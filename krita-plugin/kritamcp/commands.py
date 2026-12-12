@@ -31,6 +31,7 @@ class Action(Enum):
     FILL = "fill"
     DRAW_SHAPE = "draw_shape"
     GET_CANVAS = "get_canvas"
+    GET_CANVAS_REGION = "get_canvas_region"
     UNDO = "undo"
     REDO = "redo"
     CLEAR = "clear"
@@ -70,6 +71,7 @@ DEFAULTS: Final = {
     Action.FILL: dict(x=0, y=0, radius=50),
     Action.DRAW_SHAPE: dict(shape="rectangle", x=0, y=0, width=100, height=100,
                             fill=True, stroke=False, x2=None, y2=None, line_width=2),
+    Action.GET_CANVAS_REGION: dict(x=None, y=None, width=None, height=None, layer_id=None, filename="region.png"),
     Action.GET_CANVAS: dict(filename="canvas.png", show_grid=False, grid_spacing=100,
                             diff_with_reference=None),
     Action.UNDO: {}, Action.REDO: {}, Action.CLEAR: dict(color="#1a1a2e"),
@@ -189,12 +191,20 @@ def prepare(raw: Json, *, nested: bool = False) -> Command:
         if action is Action.SAVE and not os.path.isdir(os.path.dirname(path)):
             raise CommandError("Output directory does not exist")
         params["path"] = path
-    if action is Action.GET_CANVAS:
+    if action in (Action.GET_CANVAS, Action.GET_CANVAS_REGION):
         filename = text(params["filename"], "filename")
         if (len(filename) > 200 or filename.startswith(".") or any(separator in filename for separator in ("/", "\\", ":"))
                 or any(ord(character) < 32 for character in filename)
                 or os.path.splitext(filename)[1].lower() not in ("", ".png")):
             raise CommandError("filename must be a PNG basename")
+    if action is Action.GET_CANVAS_REGION:
+        from .preview import validate_dimensions
+        if any(type(params[key]) is not int for key in ("x", "y", "width", "height")):
+            raise CommandError("Preview region requires integer x, y, width and height")
+        if min(params["x"], params["y"]) < 0:
+            raise CommandError("Preview region coordinates must be nonnegative")
+        validate_dimensions(params["width"], params["height"])
+    if action is Action.GET_CANVAS:
         spacing = number(params["grid_spacing"], "grid_spacing", 8, 32768)
         if int(spacing) != spacing:
             raise CommandError("grid_spacing must be an integer")
@@ -722,6 +732,18 @@ class CommandExecutor:
                 result = export_preview(self.document(), params["filename"], output_dir=self.output_dir,
                                         show_grid=params["show_grid"], grid_spacing=params["grid_spacing"],
                                         diff_with_reference=params["diff_with_reference"])
+                return {"status": "ok", **result}
+            case Action.GET_CANVAS_REGION:
+                from .preview import export_region
+                document = self.document()
+                document.waitForDone()
+                layer_id = params["layer_id"]
+                node = document.rootNode() if layer_id is None else self.layer(document, layer_id)
+                source = document if layer_id is None else node
+                self.rgba_u8(source)
+                if source.colorProfile() != SRGB_PROFILE:
+                    raise CommandError("Region previews require standard sRGB; use get_canvas for other profiles")
+                result = export_region(document, node, output_dir=self.output_dir, **params)
                 return {"status": "ok", **result}
             case Action.GET_COLOR_AT:
                 document = self.document()

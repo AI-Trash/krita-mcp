@@ -52,6 +52,13 @@ func makeContracts() map[string]*Schema {
 			"fill": defaulted(flag, "true"), "stroke": defaulted(flag, "false"),
 			"x2": nullable(integer), "y2": nullable(integer), "line_width": defaulted(positive, "2.0"),
 		}, "shape", "x", "y"),
+		"get_canvas_region": object(map[string]*Schema{
+			"x":        {Type: "integer", Minimum: pointer(0.0), Maximum: pointer(1e9)},
+			"y":        {Type: "integer", Minimum: pointer(0.0), Maximum: pointer(1e9)},
+			"width":    {Type: "integer", Minimum: pointer(1.0), Maximum: pointer(32768.0)},
+			"height":   {Type: "integer", Minimum: pointer(1.0), Maximum: pointer(32768.0)},
+			"layer_id": nullable(nonempty), "filename": defaulted(nonempty, `"region.png"`),
+		}, "x", "y", "width", "height"),
 		"get_canvas": object(map[string]*Schema{
 			"filename": defaulted(nonempty, `"canvas.png"`), "show_grid": defaulted(flag, "false"),
 			"grid_spacing":        defaulted(&Schema{Type: "integer", Minimum: pointer(8.0), Maximum: pointer(32768.0)}, "100"),
