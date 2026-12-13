@@ -58,7 +58,7 @@ func TestRejectAmbiguousOrInvalidPathsBeforeSending(t *testing.T) {
 		`{"paths":[]}`,
 		`{"points":[[0,0],[1,1]],"paths":[[[0,0],[1,1]]]}`,
 		`{"curve":"bezier","paths":[[[0,0],[1,1],[2,2],[3,3]],[[1,1],[2,2]]]}`,
-		`{"points":[[0,0],[1,1]],"coordinate_space":[100,100]}`,
+		`{"points":[[0,0],[1,1]],"viewport":[0,0,100,100]}`,
 		`{"points":[[0,0],[1,1]],"preview":{"region":[0,0,5000,5000]}}`,
 	} {
 		if _, err := ParseTool("stroke", json.RawMessage(args)); err == nil {
@@ -66,6 +66,7 @@ func TestRejectAmbiguousOrInvalidPathsBeforeSending(t *testing.T) {
 		}
 	}
 }
+
 func TestParse_whenPointCountExceedsPerOperationLimit(t *testing.T) {
 	params := json.RawMessage(`{"points":[` + strings.Repeat(`[0,0],`, 4096) + `[1,1]]}`)
 	_, err := Parse("stroke", params)
@@ -103,5 +104,65 @@ func assertJSON(t *testing.T, actual, expected json.RawMessage) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %s; want %s", actual, expected)
+	}
+}
+
+func TestDeferredCoordinatesAndBatchAliases(t *testing.T) {
+	args := json.RawMessage(`{
+		"coordinate_space":[100,100],"scale_brush_size":false,
+		"commands":[
+			{"action":"create_group","params":{"name":"Group"},"as":"group"},
+			{"action":"create_layer","params":{"parent_id":"$group","name":"Ink","blending_mode":"normal","opacity":0,"locked":false,"inherit_alpha":true},"as":"ink_1"},
+			{"action":"duplicate_layer","params":{"layer_id":"$ink_1","parent_id":"$group","above_id":"$ink_1"},"as":"copy"},
+			{"action":"transform_layer","params":{"layer_id":"$copy","translate":[-3,4]}},
+			{"action":"modify_selection","params":{"operation":"move","x":0,"y":-1}}
+		],"preview":{"region":[0,0,20,30],"coordinate_space":[50,50]}
+	}`)
+	batch, err := ParseTool("batch", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, batch.Params(), args)
+	stroke, err := ParseTool("stroke", json.RawMessage(`{"coordinate_space":[10,20],"points":[[0,0],[10,20]]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, stroke.Params(), json.RawMessage(`{"coordinate_space":[10,20],"points":[[0,0],[10,20]],"pressure":1,"smooth":true,"taper_start":0,"taper_end":0,"preserve_alpha":false}`))
+}
+
+func TestInvalidStudioParameters(t *testing.T) {
+	for _, tc := range []struct{ action, params string }{
+		{"transform_layer", `{"layer_id":"a"}`},
+		{"transform_layer", `{"translate":[0.5,1]}`},
+		{"transform_layer", `{"scale":[1,0]}`},
+		{"transform_layer", `{"crop":[1,2,3,-1]}`},
+		{"transform_layer", `{"shear":[-90,2]}`},
+		{"modify_selection", `{"operation":"move","x":1}`},
+		{"modify_selection", `{"operation":"grow"}`},
+		{"modify_selection", `{"operation":"shrink","radius":0}`},
+		{"modify_selection", `{"operation":"expand","radius":1}`},
+		{"select_by_alpha", `{"combine":"or"}`},
+		{"create_layer", `{"opacity":1.01}`},
+		{"set_layer_properties", `{"inherit_alpha":1}`},
+		{"list_layers", `{"bounds":0}`},
+		{"list_brushes", `{"category":"missing"}`},
+		{"preview_brush", `{"scene":"mix"}`},
+		{"preview_brush", `{"colors":["#fff"]}`},
+		{"preview_brush", `{"colors":["#fff",42]}`},
+		{"get_canvas", `{"reference":"https://example.org/a.png"}`},
+		{"get_canvas", `{"regions":[{"rect":[0,0,10,10],"scale":0.01}]}`},
+		{"get_canvas", `{"regions":[{"label":"missing rect"}]}`},
+		{"get_canvas", `{"columns":9}`},
+		{"get_canvas", `{"thumbnail_size":31}`},
+		{"get_canvas", `{"offset":-1}`},
+		{"get_canvas", `{"limit":65}`},
+		{"get_canvas_region", `{"x":0,"y":0,"width":1,"height":1,"scale":9}`},
+		{"batch", `{"commands":[{"action":"create_layer","params":{},"as":"bad name"}]}`},
+		{"batch", `{"commands":[{"action":"create_layer","params":{"parent_id":"$later"}}]}`},
+		{"batch", `{"commands":[{"action":"create_layer","params":{},"as":"a"},{"action":"create_layer","params":{},"as":"a"}]}`},
+	} {
+		if _, err := ParseTool(tc.action, json.RawMessage(tc.params)); err == nil {
+			t.Errorf("accepted %s %s", tc.action, tc.params)
+		}
 	}
 }

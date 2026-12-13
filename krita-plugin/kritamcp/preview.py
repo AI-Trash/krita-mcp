@@ -169,7 +169,8 @@ def _grid(image: QImage, spacing: int) -> None:
 
 
 def export_region(doc: PreviewDocument, node: Node, *, output_dir: str | Path, filename: str,
-                  x: int, y: int, width: int, height: int, layer_id: str | None) -> dict[str, str | int | None]:
+                  x: int, y: int, width: int, height: int, layer_id: str | None,
+                  mirror=False, scale=1) -> dict[str, str | int | None]:
     """Read only the requested BGRA projection, without changing layer visibility."""
     validate_dimensions(width, height)
     if x < 0 or y < 0 or x + width > doc.width() or y + height > doc.height():
@@ -182,6 +183,10 @@ def export_region(doc: PreviewDocument, node: Node, *, output_dir: str | Path, f
         raise PreviewError("Incomplete region pixels")
     image = QImage(pixels, width, height, width * 4, QImage.Format_ARGB32)
     image.setColorSpace(QColorSpace(QColorSpace.SRgb))
+    if mirror or scale != 1:
+        from .proof import region
+        image = region(image, mirror, scale)
+        width, height = image.width(), image.height()
     path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".preview-", dir=path.parent) as temporary:
         raw_path = Path(temporary) / "region.png"

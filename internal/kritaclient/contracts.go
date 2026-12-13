@@ -5,7 +5,7 @@ import "maps"
 var (
 	text          = &Schema{Type: "string"}
 	nonempty      = &Schema{Type: "string", MinLength: 1}
-	color         = &Schema{Type: "string", Pattern: `^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`}
+	color         = matching(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
 	integer       = &Schema{Type: "integer"}
 	positiveInt   = &Schema{Type: "integer", ExclusiveMinimum: pointer(0.0)}
 	positive      = &Schema{Type: "number", ExclusiveMinimum: pointer(0.0)}
@@ -34,12 +34,20 @@ func makeContracts() map[string]*Schema {
 	preview := maps.Clone(brush)
 	preview["filename"] = defaulted(nonempty, `"brush.png"`)
 	preview["color"] = nullable(color)
+	preview["scene"] = enumeration("stroke", "blend", "smudge", "erase", "pressure")
+	preview["colors"] = &Schema{Type: "array", Items: color, MinItems: 2, MaxItems: 2}
 	gradient := maps.Clone(polygonFields)
 	gradient["color"] = color
 	gradient["gradient_end_color"] = color
 	gradient["gradient_type"] = defaulted(enumeration("linear", "radial"), `"linear"`)
 	gradient["direction"] = defaulted(coordinate, "0.0")
 	rect := object(map[string]*Schema{"x": integer, "y": integer, "width": positiveInt, "height": positiveInt}, "x", "y", "width", "height")
+	region := &Schema{Type: "array", PrefixItems: []*Schema{integer, integer, positiveInt, positiveInt}, MinItems: 4, MaxItems: 4}
+	zoom := &Schema{Type: "number", Minimum: pointer(.1), Maximum: pointer(8.0)}
+	space := &Schema{Type: "array", Items: positive, MinItems: 2, MaxItems: 2}
+	viewport := &Schema{Type: "array", PrefixItems: []*Schema{coordinate, coordinate, positive, positive}, MinItems: 4, MaxItems: 4}
+	feedbackRegion := object(map[string]*Schema{"region": region, "scale": zoom, "layer_id": nonempty}, "region")
+	canvasRegion := object(map[string]*Schema{"rect": region, "scale": zoom, "label": text}, "rect")
 	schemas := map[string]*Schema{
 		"new_canvas": object(map[string]*Schema{
 			"width": defaulted(positiveInt, "800"), "height": defaulted(positiveInt, "600"),
@@ -64,6 +72,7 @@ func makeContracts() map[string]*Schema {
 			"x2": nullable(integer), "y2": nullable(integer), "line_width": defaulted(positive, "2.0"),
 		}, "shape", "x", "y"),
 		"get_canvas_region": object(map[string]*Schema{
+			"scale": zoom, "mirror": flag,
 			"x":        {Type: "integer", Minimum: pointer(0.0), Maximum: pointer(1e9)},
 			"y":        {Type: "integer", Minimum: pointer(0.0), Maximum: pointer(1e9)},
 			"width":    {Type: "integer", Minimum: pointer(1.0), Maximum: pointer(32768.0)},
@@ -74,19 +83,37 @@ func makeContracts() map[string]*Schema {
 			"filename": defaulted(nonempty, `"canvas.png"`), "show_grid": defaulted(flag, "false"),
 			"grid_spacing":        defaulted(&Schema{Type: "integer", Minimum: pointer(8.0), Maximum: pointer(32768.0)}, "100"),
 			"diff_with_reference": nullable(nonempty),
+			"mirror":              flag, "reference": nonempty, "mode": enumeration("canvas", "layers"),
+			"regions":        {Type: "array", Items: canvasRegion, MinItems: 1, MaxItems: 64},
+			"columns":        {Type: "integer", Minimum: pointer(1.0), Maximum: pointer(8.0)},
+			"thumbnail_size": {Type: "integer", Minimum: pointer(32.0), Maximum: pointer(512.0)},
+			"offset":         {Type: "integer", Minimum: pointer(0.0)},
+			"limit":          {Type: "integer", Minimum: pointer(1.0), Maximum: pointer(64.0)},
 		}),
-		"undo": object(nil), "redo": object(nil), "list_layers": object(map[string]*Schema{}),
+		"undo": object(nil), "redo": object(nil), "list_layers": object(map[string]*Schema{"bounds": flag}),
 		"deselect": object(nil), "get_current_brush": object(nil),
 		"clear":        object(map[string]*Schema{"color": defaulted(color, `"#1a1a2e"`)}),
 		"save":         object(map[string]*Schema{"path": nonempty}, "path"),
 		"open_file":    object(map[string]*Schema{"path": nonempty}, "path"),
 		"get_color_at": object(map[string]*Schema{"x": integer, "y": integer}, "x", "y"),
 		"list_brushes": object(map[string]*Schema{
-			"filter": defaulted(text, `""`), "limit": defaulted(&Schema{Type: "integer", Minimum: pointer(1.0), Maximum: pointer(10000.0)}, "20"),
+			"category": enumeration("blender", "smudge", "wet", "airbrush", "pencil", "ink", "texture"),
+			"filter":   defaulted(text, `""`), "limit": defaulted(&Schema{Type: "integer", Minimum: pointer(1.0), Maximum: pointer(10000.0)}, "20"),
 		}),
 		"fill_polygon":     object(polygonFields, "points"),
 		"gradient_polygon": object(gradient, "points", "color", "gradient_end_color"),
+		"transform_layer": object(map[string]*Schema{
+			"layer_id": nonempty, "crop": region, "scale": space,
+			"translate": {Type: "array", Items: integer, MinItems: 2, MaxItems: 2},
+			"rotate":    {Type: "number"},
+			"shear":     {Type: "array", Items: &Schema{Type: "number"}, MinItems: 2, MaxItems: 2},
+		}),
+		"modify_selection": object(map[string]*Schema{
+			"operation": enumeration("grow", "shrink", "feather", "smooth", "invert", "border", "move", "dilate", "erode"),
+			"radius":    positiveInt, "x": integer, "y": integer,
+		}, "operation"),
 		"create_layer": object(map[string]*Schema{
+			"locked": flag, "inherit_alpha": flag, "opacity": unit,
 			"name": defaulted(nonempty, `"Paint Layer"`), "blending_mode": defaulted(blend, `"normal"`),
 			"parent_id": nonempty, "above_id": nonempty,
 		}),
@@ -101,6 +128,7 @@ func makeContracts() map[string]*Schema {
 		}, "layer_id"),
 		"ungroup": object(map[string]*Schema{"layer_id": nonempty}, "layer_id"),
 		"set_layer_properties": object(map[string]*Schema{
+			"locked": flag, "inherit_alpha": flag,
 			"layer_id": nullable(nonempty), "name": nullable(nonempty), "opacity": nullable(unit),
 			"visible": nullable(flag), "blending_mode": nullable(blend), "preserve_alpha": nullable(flag),
 		}),
@@ -112,13 +140,14 @@ func makeContracts() map[string]*Schema {
 		"select_by_alpha": object(map[string]*Schema{"threshold": defaulted(&Schema{Type: "integer", Minimum: pointer(1.0), Maximum: pointer(255.0)}, "1")}),
 		"fill_selection":  object(map[string]*Schema{"color": nullable(color), "preserve_alpha": defaulted(flag, "false")}),
 		"batch": object(map[string]*Schema{"commands": {Type: "array", MinItems: 1, Items: object(map[string]*Schema{
-			"action": nonempty, "params": {Type: "object"},
+			"action": nonempty, "params": {Type: "object"}, "as": matching(`^[A-Za-z_][A-Za-z0-9_]*$`),
 		}, "action", "params")}}, "commands"),
 	}
-	region := &Schema{Type: "array", PrefixItems: []*Schema{integer, integer, positiveInt, positiveInt}, MinItems: 4, MaxItems: 4}
-	feedback := &Schema{AnyOf: []*Schema{enumeration("canvas", "layer"), flag, object(map[string]*Schema{
-		"region": region, "scale": {Type: "number", Minimum: pointer(.1), Maximum: pointer(8.0)}, "layer_id": nonempty,
-	}, "region")}}
+	feedback := &Schema{AnyOf: []*Schema{enumeration("canvas", "layer"), flag, feedbackRegion}}
+	combine := enumeration("replace", "add", "subtract", "intersect", "xor")
+	for _, action := range []string{"select_rect", "select_ellipse", "select_polygon", "select_by_alpha"} {
+		schemas[action].Properties["combine"] = combine
+	}
 	mode := enumeration("summary", "errors", "full")
 	for _, action := range []string{"stroke", "fill", "draw_shape", "fill_selection", "clear", "fill_polygon", "gradient_polygon", "batch"} {
 		fields := schemas[action].Properties
@@ -127,10 +156,14 @@ func makeContracts() map[string]*Schema {
 			fields["layer_id"] = nonempty
 		}
 	}
-	for _, action := range []string{"stroke", "fill_polygon", "gradient_polygon", "select_polygon", "batch"} {
-		fields := schemas[action].Properties
-		fields["viewport"] = &Schema{Type: "array", PrefixItems: []*Schema{coordinate, coordinate, positive, positive}, MinItems: 4, MaxItems: 4}
-		fields["coordinate_space"] = &Schema{Type: "array", Items: positive, MinItems: 2, MaxItems: 2}
+	for _, schema := range []*Schema{
+		feedbackRegion, schemas["batch"], schemas["stroke"], schemas["fill"], schemas["draw_shape"],
+		schemas["fill_polygon"], schemas["gradient_polygon"], schemas["select_polygon"], rect,
+		schemas["get_canvas"], schemas["get_canvas_region"], schemas["transform_layer"], schemas["modify_selection"],
+	} {
+		schema.Properties["viewport"] = viewport
+		schema.Properties["coordinate_space"] = space
+		schema.Properties["scale_brush_size"] = flag
 	}
 	for _, action := range []string{"get_canvas", "get_canvas_region", "preview_brush"} {
 		schemas[action].Properties["inline"] = flag

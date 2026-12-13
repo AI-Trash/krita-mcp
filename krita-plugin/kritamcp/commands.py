@@ -28,6 +28,8 @@ def _node_id(node) -> str:
 
 
 class Action(Enum):
+    TRANSFORM_LAYER = "transform_layer"
+    MODIFY_SELECTION = "modify_selection"
     NEW_CANVAS = "new_canvas"
     SET_COLOR = "set_color"
     SET_BRUSH = "set_brush"
@@ -74,6 +76,8 @@ UNDO_STEPS_NOTE: Final = "undo_steps is an expected maximum based on completed n
 BRUSH_DEFAULTS: Final = dict(preset=None, size=None, opacity=None, flow=None, rotation=None,
                             eraser=None, exact_match=False)
 DEFAULTS: Final = {
+    Action.TRANSFORM_LAYER: dict(layer_id=None, translate=None, rotate=None, scale=None, shear=None, crop=None),
+    Action.MODIFY_SELECTION: dict(operation=None, radius=None, x=None, y=None),
     Action.NEW_CANVAS: dict(width=800, height=600, name="New Canvas", background="#1a1a2e"),
     Action.SET_COLOR: dict(color="#ffffff"),
     Action.SET_BRUSH: BRUSH_DEFAULTS,
@@ -116,6 +120,19 @@ PAINT = {Action.STROKE, Action.FILL_POLYGON, Action.GRADIENT_POLYGON, Action.DRA
          Action.FILL_SELECTION, Action.CLEAR, Action.FILL}
 POINT_ACTIONS = {Action.STROKE, Action.FILL_POLYGON, Action.GRADIENT_POLYGON, Action.SELECT_POLYGON}
 EXPORT = {Action.GET_CANVAS, Action.GET_CANVAS_REGION, Action.PREVIEW_BRUSH}
+DEFAULTS[Action.LIST_BRUSHES].update(category=None)
+DEFAULTS[Action.PREVIEW_BRUSH].update(scene="stroke", colors=None)
+DEFAULTS[Action.LIST_LAYERS].update(bounds=False)
+DEFAULTS[Action.CREATE_LAYER].update(locked=False, inherit_alpha=False, opacity=1)
+DEFAULTS[Action.SET_LAYER_PROPERTIES].update(locked=None, inherit_alpha=None)
+DEFAULTS[Action.GET_CANVAS].update(mirror=False, regions=None, columns=2, reference=None,
+                                   mode="canvas", thumbnail_size=128, offset=0, limit=16)
+DEFAULTS[Action.GET_CANVAS_REGION].update(mirror=False, scale=1)
+for _action in (Action.SELECT_RECT, Action.SELECT_ELLIPSE, Action.SELECT_POLYGON, Action.SELECT_BY_ALPHA):
+    DEFAULTS[_action]["combine"] = "replace"
+MAPPABLE = POINT_ACTIONS | {Action.SELECT_RECT, Action.SELECT_ELLIPSE, Action.GET_CANVAS,
+                            Action.GET_CANVAS_REGION, Action.DRAW_SHAPE, Action.FILL,
+                            Action.MODIFY_SELECTION, Action.TRANSFORM_LAYER}
 for _action in PAINT:
     DEFAULTS[_action]["layer_id"] = None
 
@@ -128,6 +145,9 @@ class Command:
     samples: tuple[tuple[float, float, float], ...] = ()
     preview: Mapping | None = None
     result_mode: str = "summary"
+    alias: str | None = None
+    space: tuple | None = None
+    sizes: bool = False
 
     def response(self, result: Result) -> Result:
         if self.result_mode == "full":
@@ -194,7 +214,7 @@ def preview_options(value):
     return {**value, "region": tuple(rect)}
 
 
-def prepare(raw: Json, *, nested: bool = False, mapping=None) -> Command:
+def prepare(raw: Json, *, nested: bool = False, mapping=None, space=None, sizes=False) -> Command:
     """Normalize multi-path inputs to independent commands before queueing."""
     if not isinstance(raw, dict) or set(raw) - {"action", "params"}:
         raise CommandError("Expected action/params object")
@@ -220,35 +240,77 @@ def prepare(raw: Json, *, nested: bool = False, mapping=None) -> Command:
             raise CommandError("inline must be boolean")
         if inline:
             preview = {"source": "export"}
-    if action in POINT_ACTIONS or action is Action.BATCH:
+    if action in MAPPABLE or action is Action.BATCH:
+        sizes = supplied.pop("scale_brush_size", sizes)
+        if type(sizes) is not bool:
+            raise CommandError("scale_brush_size must be boolean")
         if "viewport" in supplied or "coordinate_space" in supplied:
-            mapping = viewport(supplied.pop("viewport", None), supplied.pop("coordinate_space", None))
+            size = supplied.pop("coordinate_space", None)
+            rect = supplied.pop("viewport", None)
+            if rect is None and size is not None:
+                viewport([0, 0, 1, 1], size)
+                space, mapping = tuple(size), None
+            else:
+                mapping, space = viewport(rect, size), None
+        if sizes and not (space or mapping):
+            raise CommandError("scale_brush_size requires coordinate_space")
+    else:
+        space = mapping = None
+    if preview and mapping:
+        from .coordinates import geometry
+        preview = geometry(preview, mapping, False)
     if action is Action.STROKE and "paths" in supplied:
         paths = supplied.pop("paths")
         if "points" in supplied or not isinstance(paths, list) or not paths:
             raise CommandError("Supply either points or nonempty paths")
-        children = tuple(_prepare_one(action, dict(supplied, points=points), mapping) for points in paths)
-        return Command(Action.BATCH, MappingProxyType({}), children, preview=preview, result_mode=mode)
+        children = tuple(_prepare_one(action, dict(supplied, points=points), mapping, space, sizes) for points in paths)
+        return Command(Action.BATCH, MappingProxyType({}), children, preview=preview, result_mode=mode, space=space)
     if action is Action.BATCH:
         commands = supplied.get("commands")
         if nested or set(supplied) != {"commands"} or not isinstance(commands, list) or not commands:
             raise CommandError("Batch requires a nonempty command list; nested batch is forbidden")
+        from .coordinates import check_references
         children = []
+        defined = set()
         for raw_child in commands:
-            child = prepare(raw_child, nested=True, mapping=mapping)
+            check_references(raw_child, defined)
+            entry = raw_child.copy()
+            name = entry.pop("as", None)
+            child = prepare(entry, nested=True, mapping=mapping, space=space, sizes=sizes)
+            if name:
+                child = replace(child, alias=name)
             if child.is_batch:
                 children.extend(child.children)
             else:
                 children.append(child)
-        return Command(action, MappingProxyType({}), tuple(children), preview=preview, result_mode=mode)
-    command = _prepare_one(action, supplied, mapping)
+        return Command(action, MappingProxyType({}), tuple(children), preview=preview, result_mode=mode, space=space)
+    command = _prepare_one(action, supplied, mapping, space, sizes)
     return replace(command, preview=preview, result_mode=mode) if preview or mode != "summary" else command
 
 
-def _prepare_one(action, supplied, mapping):
+def _prepare_one(action, supplied, mapping, space=None, sizes=False):
     if set(supplied) - DEFAULTS[action].keys():
         raise CommandError("Invalid or unknown parameters")
     params = DEFAULTS[action] | supplied
+    for key in ("locked", "inherit_alpha", "bounds", "mirror"):
+        if params.get(key) is not None and type(params[key]) is not bool:
+            raise CommandError(f"{key} must be boolean")
+    if params.get("combine", "replace") not in ("replace", "add", "subtract", "intersect", "xor"):
+        raise CommandError("Invalid selection combination")
+    if action in (Action.TRANSFORM_LAYER, Action.MODIFY_SELECTION):
+        from . import studio
+        studio.validate(action.value, params)
+    if action is Action.PREVIEW_BRUSH:
+        from . import brushes
+        brushes.validate(params)
+    if action is Action.LIST_BRUSHES and params["category"] not in (None, "blender", "smudge", "wet", "airbrush", "pencil", "ink", "texture"):
+        raise CommandError("Unknown brush category")
+    if action in (Action.GET_CANVAS, Action.GET_CANVAS_REGION):
+        from . import proof
+        proof.validate(action.value, params)
+    if mapping:
+        from .coordinates import geometry
+        params = geometry(params, mapping, sizes)
     if action is Action.FILL_SELECTION and params["erase"]:
         if params["color"] is not None or params["preserve_alpha"]:
             raise CommandError("erase cannot be combined with color or preserve_alpha")
@@ -348,7 +410,7 @@ def _prepare_one(action, supplied, mapping):
     if "points" in params:
         points = params["points"]
         minimum = 2 if action is Action.STROKE else 3
-        if not isinstance(points, list) or not minimum <= len(points) <= 4096:
+        if not isinstance(points, (list, tuple)) or not minimum <= len(points) <= 4096:
             raise CommandError(f"Expected {minimum}..4096 points")
         frozen_points = []
         for point in points:
@@ -378,7 +440,7 @@ def _prepare_one(action, supplied, mapping):
                 raise CommandError("Pressure stroke exceeds 1024 native calls")
     if (action is Action.GRADIENT_POLYGON or (action is Action.FILL_POLYGON and params["feather"] > 0)) and params["preserve_alpha"]:
         raise CommandError("Generated independent layers do not support preserve_alpha")
-    return Command(action, MappingProxyType(params), samples=samples)
+    return Command(action, MappingProxyType(params), samples=samples, space=space, sizes=sizes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -394,6 +456,7 @@ class BatchExecution:
     def __init__(self, executor: CommandExecutor, command: Command):
         self.executor = executor
         self.children = command.children
+        self.aliases = {}
         self.command = command
         self.results: list[Result] = []
         self.expected = self.context()
@@ -428,11 +491,18 @@ class BatchExecution:
         self.check_request = checkpoint
         self.executor.batch_context = self
         try:
+            if self.aliases:
+                from .coordinates import resolve
+                params = resolve(child.params, self.aliases)
+                if params is not child.params:
+                    child = replace(child, params=MappingProxyType(params))
             result = self.executor.execute(child, self.check)
         finally:
             self.executor.batch_context = None
         if "error" in result:
             return self.failure(result)
+        if child.alias:
+            self.aliases[child.alias] = result["layer_id"]
         self.results.append(result)
         if len(self.results) == len(self.children):
             warnings: list[str] = []
@@ -451,6 +521,8 @@ class BatchExecution:
             result = {"status": "ok", "completed_count": len(self.results), "results": results,
                       "active_layer_id": _node_id(active) if active else None,
                       "atomic": False, **({"warnings": warnings} if warnings else {})}
+            if self.aliases:
+                result["aliases"] = self.aliases
             return self.executor.with_preview(self.command, result)
         return None
 
@@ -478,6 +550,11 @@ class CommandExecutor:
                         return result
             checkpoint()
             execution_started = True
+            if prepared.space:
+                document = self.document()
+                mapping = viewport([0, 0, document.width(), document.height()], list(prepared.space))
+                mapped = _prepare_one(prepared.action, prepared.params, mapping, sizes=prepared.sizes)
+                prepared = replace(mapped, preview=prepared.preview, space=prepared.space)
             if prepared.action in PAINT and prepared.params["layer_id"] is not None:
                 with self.paint_target(prepared.params["layer_id"]) as allowed:
                     result = self.dispatch(prepared, checkpoint)
@@ -531,6 +608,9 @@ class CommandExecutor:
             if options.get("source") == "export":
                 return {**result, **inline_image(filename=result["path"])}
             document = self.document()
+            if command.space and options.get("region"):
+                from .coordinates import geometry
+                options = geometry(options, viewport([0, 0, document.width(), document.height()], list(command.space)), False)
             node = document.rootNode()
             if options.get("source") == "layer" or "layer_id" in options:
                 node = self.layer(document, options.get("layer_id"))
@@ -683,12 +763,8 @@ class CommandExecutor:
             view = window.addView(sample)
             if view is None or self.app.activeDocument() != sample:
                 raise CommandError("Could not activate sample view")
-            with self.brush(sample, node, params, sample_view=view):
-                state = self.brush_state(view)
-                path = QPainterPath()
-                path.moveTo(36, 92)
-                path.cubicTo(160, -90, 340, 250, 476, 68)
-                node.paintPath(path, "ForegroundColor", "None")
+            from .brushes import sample as paint_sample
+            state = paint_sample(self, sample, node, view, params)
             result = export_preview(sample, params["filename"], output_dir=self.output_dir)
             return {"status": "ok", **result, **state}
         finally:
@@ -754,7 +830,7 @@ class CommandExecutor:
                 "target_layer_id": _node_id(target), "independent_layer": True,
                 "history": "native layer attachment; target pixels and identity unchanged"}
 
-    def select_path(self, document, path):
+    def select_path(self, document, path, combine_mode):
         box = path.boundingRect().toAlignedRect()
         box = box.intersected(QRectF(0, 0, document.width(), document.height()).toAlignedRect())
         x, y, width, height = box.x(), box.y(), box.width(), box.height()
@@ -775,13 +851,15 @@ class CommandExecutor:
             finally:
                 painter.end()
             selected.setPixelData(image.constBits().asstring(image.sizeInBytes())[3::4], x, y, width, height)
-        document.setSelection(selected)
-        return {"status": "ok", "bbox": [x, y, width, height]}
+        from .studio import combine
+        selected = combine(document, selected, combine_mode)
+        return {"status": "ok", "bbox": [selected.x(), selected.y(), selected.width(), selected.height()]}
 
     def layer_info(self, node) -> Result:
         return {"layer_id": _node_id(node), "name": node.name(), "type": node.type(),
                 "opacity": node.opacity() / 255, "visible": node.visible(), "blending_mode": node.blendingMode(),
                 "preserve_alpha": node.alphaLocked() if node.type() == "paintlayer" else None,
+                "locked": node.locked(), "inherit_alpha": node.inheritAlpha(),
                  "parent_id": _node_id(node.parentNode()) if node.parentNode() else None}
 
     @staticmethod
@@ -882,6 +960,9 @@ class CommandExecutor:
                 else:
                     node = document.createNode(params["name"], "paintlayer")
                     node.setBlendingMode(params["blending_mode"])
+                    node.setInheritAlpha(params["inherit_alpha"])
+                    node.setOpacity(round(params["opacity"] * 255))
+                    node.setLocked(params["locked"])
                 self.attach(document, node, parent, above)
             result = self.layer_info(node)
         self.check_focus(document, view, (active, node, None, parent))
@@ -980,6 +1061,15 @@ class CommandExecutor:
         match command.action:
             case Action.BATCH:
                 raise CommandError("Batch must use execute")
+            case Action.MODIFY_SELECTION:
+                from .studio import modify
+                return modify(self.document(), params)
+            case Action.TRANSFORM_LAYER:
+                from .studio import transform
+                document = self.document()
+                node = self.layer(document, params["layer_id"])
+                self.check_unlocked(node)
+                return transform(document, node, params)
             case Action.NEW_CANVAS:
                 window = self.app.activeWindow()
                 if window is None:
@@ -1023,7 +1113,9 @@ class CommandExecutor:
             case Action.PREVIEW_BRUSH:
                 return self.preview_brush(params)
             case Action.LIST_BRUSHES:
-                brushes = [name for name in self.app.resources("preset") if params["filter"].lower() in name.lower()][:params["limit"]]
+                from .brushes import matches
+                brushes = [name for name in self.app.resources("preset") if params["filter"].lower() in name.lower()
+                           and (not params["category"] or matches(name, params["category"]))][:params["limit"]]
                 return {"status": "ok", "brushes": brushes, "count": len(brushes)}
             case Action.OPEN_FILE:
                 window = self.app.activeWindow()
@@ -1070,6 +1162,9 @@ class CommandExecutor:
                 return {"status": "ok", "path": params["path"]}
             case Action.GET_CANVAS:
                 from .preview import export_preview
+                if params["mirror"] or params["regions"] or params["reference"] or params["mode"] == "layers":
+                    from .proof import render
+                    return render(self.document(), params, self.output_dir)
                 result = export_preview(self.document(), params["filename"], output_dir=self.output_dir,
                                         show_grid=params["show_grid"], grid_spacing=params["grid_spacing"],
                                         diff_with_reference=params["diff_with_reference"])
@@ -1191,6 +1286,10 @@ class CommandExecutor:
                     node.setBlendingMode(params["blending_mode"])
                 if params["preserve_alpha"] is not None:
                     node.setAlphaLocked(params["preserve_alpha"])
+                if params["inherit_alpha"] is not None:
+                    node.setInheritAlpha(params["inherit_alpha"])
+                if params["locked"] is not None:
+                    node.setLocked(params["locked"])
                 document.refreshProjection()
                 document.waitForDone()
                 return {"status": "ok", **self.layer_info(node)}
@@ -1202,6 +1301,8 @@ class CommandExecutor:
                 def visit(parent):
                     for child in parent.childNodes():
                         layers.append(self.layer_info(child))
+                        if params["bounds"]:
+                            layers[-1]["bounds"] = list(child.bounds().getRect())
                         visit(child)
                 visit(document.rootNode())
                 return {"status": "ok", "layers": layers, "root_id": _node_id(document.rootNode()),
@@ -1225,7 +1326,7 @@ class CommandExecutor:
                         path = build_path(params["points"], smooth=params["smooth"], closed=True)
                     case unreachable:
                         assert_never(unreachable)
-                return self.select_path(document, path)
+                return self.select_path(document, path, params["combine"])
             case Action.SELECT_BY_ALPHA:
                 document = self.document()
                 node = self.layer(document)
@@ -1241,8 +1342,9 @@ class CommandExecutor:
                         raise CommandError("Incomplete alpha pixels")
                     mask = bytes(255 if alpha >= params["threshold"] else 0 for alpha in pixels[3::4])
                     selected.setPixelData(mask, box.x(), box.y(), width, height)
-                document.setSelection(selected)
-                return {"status": "ok", "bbox": [box.x(), box.y(), width, height]}
+                from .studio import combine
+                selected = combine(document, selected, params["combine"])
+                return {"status": "ok", "bbox": [selected.x(), selected.y(), selected.width(), selected.height()]}
             case Action.DESELECT:
                 self.document().setSelection(None)
                 return {"status": "ok"}

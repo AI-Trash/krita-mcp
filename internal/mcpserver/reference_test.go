@@ -30,7 +30,7 @@ func TestCapturedReference_whenDiscoveryAndAllToolResults(t *testing.T) {
 	if err := json.Unmarshal(data, &reference); err != nil {
 		t.Fatal(err)
 	}
-	if len(reference.Tools) != 29 {
+	if len(reference.Tools) != len(toolArguments) {
 		t.Fatalf("reference tools=%d", len(reference.Tools))
 	}
 	plugin := newPlugin(t)
@@ -47,7 +47,7 @@ func TestCapturedReference_whenDiscoveryAndAllToolResults(t *testing.T) {
 	for action, expected := range reference.Tools {
 		tool, exists := discovered[action]
 		if !exists {
-			t.Fatalf("missing historical tool krita_%s", action)
+			t.Fatalf("missing tool krita_%s", action)
 		}
 		t.Run(tool.Name, func(t *testing.T) {
 			assertSchema(t, tool.InputSchema, expected.InputSchema)
@@ -89,8 +89,8 @@ func TestCapturedReference_whenDiscoveryAndAllToolResults(t *testing.T) {
 		}
 		assertLegacyResult(t, result, example.Result)
 	}
-	if len(plugin.received()) != 31 {
-		t.Fatalf("expected 29 tool calls plus two formatting cases, got %d", len(plugin.received()))
+	if want := len(reference.Tools) + len(reference.BrushFormatting); len(plugin.received()) != want {
+		t.Fatalf("expected %d calls, got %d", want, len(plugin.received()))
 	}
 }
 

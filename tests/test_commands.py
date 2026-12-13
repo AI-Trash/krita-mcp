@@ -74,6 +74,18 @@ class ManagedColorDouble:
 
 
 class SelectionDouble:
+    def x(self):
+        return self.region[0]
+
+    def y(self):
+        return self.region[1]
+
+    def width(self):
+        return self.region[2]
+
+    def height(self):
+        return self.region[3]
+
     def __init__(self):
         self.region = (0, 0, 0, 0)
         self.data = b""
@@ -101,6 +113,7 @@ krita_double.Selection = SelectionDouble
 krita_double.ManagedColor = ManagedColorDouble
 original_krita = sys.modules.get("krita")
 sys.modules["krita"] = krita_double
+importlib.import_module(PACKAGE + ".studio")
 try:
     commands = importlib.import_module(PACKAGE + ".commands")
 finally:
@@ -324,6 +337,15 @@ class NodeDouble:
 
     def locked(self):
         return self.lock
+
+    def setLocked(self, value):
+        self.lock = value
+
+    def setInheritAlpha(self, value):
+        self.inherit = value
+
+    def inheritAlpha(self):
+        return getattr(self, "inherit", False)
 
     def setBlendingMode(self, value):
         self.blend = value
@@ -1719,6 +1741,24 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(lifted["child_ids"], [first, "target", last])
         self.assertEqual(lifted["active_layer_id"], last)
         self.assertEqual([n.uid for n in self.document.root.children[0].children], lifted["child_ids"])
+
+    def test_batch_aliases_resolve_ids_and_keep_alpha_settings(self):
+        commands_list = [{"action": "create_group", "as": "hair"},
+                         {"action": "create_layer", "as": "shadow", "params": {"parent_id": "$hair", "inherit_alpha": True}},
+                         {"action": "set_layer_properties", "params": {"layer_id": "$shadow", "locked": True}}]
+        result = self.run_command("batch", commands=commands_list)
+        self.assertEqual(result["results"][1]["parent_id"], result["aliases"]["hair"])
+        self.assertTrue(result["results"][2]["locked"])
+        self.assertTrue(result["results"][2]["inherit_alpha"])
+        for invalid in [commands_list[::-1], commands_list[:1] * 2]:
+            before = self.run_command("list_layers")
+            self.assertIn("error", self.run_command("batch", commands=invalid))
+            self.assertEqual(self.run_command("list_layers"), before)
+    def test_whole_canvas_mapping_reuses_validated_points(self):
+        result = self.run_command("stroke", coordinate_space=[80, 50], points=[[1, 2], [6, 8]])
+        self.assertEqual(result["status"], "ok")
+        path = self.node.calls[0][1]
+        self.assertEqual((path.currentPosition().x(), path.currentPosition().y()), (12, 16))
 
     def test_invalid_moves_leave_tree_unchanged(self):
         outer = self.run_command("create_group")["layer_id"]

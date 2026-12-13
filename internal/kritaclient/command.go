@@ -3,7 +3,9 @@ package kritaclient
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
+	"strings"
 )
 
 type Command struct {
@@ -55,16 +57,21 @@ func Parse(action string, raw json.RawMessage) (Command, error) {
 	if err := json.Unmarshal(params, &fields); err != nil {
 		return Command{}, fmt.Errorf("decode parameters: %w", err)
 	}
-	if (fields["viewport"] == nil) != (fields["coordinate_space"] == nil) {
+	// Without a viewport the native document supplies the canvas dimensions.
+	if fields["viewport"] != nil && fields["coordinate_space"] == nil {
 		return Command{}, invalid("viewport", "provide both viewport and coordinate_space")
 	}
 	if raw := fields["preview"]; len(raw) > 0 && raw[0] == '{' {
 		var options struct {
-			Region [4]int
-			Scale  float64
+			Region   [4]int
+			Viewport json.RawMessage
+			Space    json.RawMessage `json:"coordinate_space"`
 		}
 		if err := json.Unmarshal(raw, &options); err != nil {
 			return Command{}, invalid("preview", "invalid region")
+		}
+		if options.Viewport != nil && options.Space == nil && fields["coordinate_space"] == nil {
+			return Command{}, invalid("preview.viewport", "requires coordinate_space")
 		}
 		x, y, w, h := options.Region[0], options.Region[1], options.Region[2], options.Region[3]
 		if x < 0 || y < 0 || x > 1e9 || y > 1e9 || w > 32768 || h > 32768 || w*h > 16_000_000 {
@@ -72,6 +79,39 @@ func Parse(action string, raw json.RawMessage) (Command, error) {
 		}
 	}
 	switch action {
+	case "transform_layer":
+		if fields["translate"] == nil && fields["rotate"] == nil && fields["scale"] == nil && fields["shear"] == nil && fields["crop"] == nil {
+			return Command{}, invalid("transform_layer", "provide translate, rotate, scale, shear or crop")
+		}
+		if raw := fields["shear"]; raw != nil {
+			var angles [2]float64
+			if err := json.Unmarshal(raw, &angles); err != nil {
+				return Command{}, invalid("shear", "expected two angles")
+			}
+			for _, angle := range angles {
+				if math.Mod(math.Abs(angle), 180) == 90 {
+					return Command{}, invalid("shear", "undefined at odd multiples of 90 degrees")
+				}
+			}
+		}
+	case "modify_selection":
+		switch string(fields["operation"]) {
+		case `"grow"`, `"shrink"`, `"feather"`, `"border"`:
+			if fields["radius"] == nil {
+				return Command{}, invalid("radius", "required for this operation")
+			}
+		case `"move"`:
+			if fields["x"] == nil || fields["y"] == nil {
+				return Command{}, invalid("move", "provide absolute x and y")
+			}
+		}
+	case "get_canvas":
+		if raw := fields["reference"]; raw != nil {
+			var path string
+			if err := json.Unmarshal(raw, &path); err != nil || strings.TrimSpace(path) == "" || strings.Contains(path, "://") || strings.ContainsRune(path, 0) {
+				return Command{}, invalid("reference", "expected a local image path")
+			}
+		}
 	case "fill_selection":
 		if string(fields["erase"]) == "true" && (fields["color"] != nil || string(fields["preserve_alpha"]) == "true") {
 			return Command{}, invalid("erase", "cannot use color or preserve_alpha")
@@ -88,11 +128,12 @@ func Parse(action string, raw json.RawMessage) (Command, error) {
 		var entries []struct {
 			Action string          `json:"action"`
 			Params json.RawMessage `json:"params"`
+			As     string          `json:"as,omitempty"`
 		}
 		if err := json.Unmarshal(fields["commands"], &entries); err != nil {
 			return Command{}, fmt.Errorf("decode batch: %w", err)
 		}
-		children := make([]json.RawMessage, 0, len(entries))
+		aliases := make(map[string]bool)
 		for index, entry := range entries {
 			if _, known := actionSchemas[entry.Action]; !known || entry.Action == "batch" {
 				return Command{}, &BatchError{invalid("commands", fmt.Sprintf("Invalid batch action at index %d: %s", index, entry.Action))}
@@ -100,20 +141,16 @@ func Parse(action string, raw json.RawMessage) (Command, error) {
 			child, err := Parse(entry.Action, entry.Params)
 			if err == nil {
 				var values Object
-				if err = json.Unmarshal(entry.Params, &values); err == nil && (values["preview"] != nil || values["result_mode"] != nil || values["inline"] != nil) {
-					err = invalid("params", "preview, inline and result_mode belong on the outer call only")
+				if err = json.Unmarshal(entry.Params, &values); err == nil {
+					err = validateChild(values, entry.As, aliases)
 				}
 			}
 			if err != nil {
 				return Command{}, &BatchError{fmt.Errorf("Invalid batch parameters at index %d: %w", index, err)}
 			}
-			encoded, err := child.MarshalJSON()
-			if err != nil {
-				return Command{}, fmt.Errorf("encode batch child: %w", err)
-			}
-			children = append(children, encoded)
+			entries[index].Params = child.params
 		}
-		encoded, err := json.Marshal(children)
+		encoded, err := json.Marshal(entries)
 		if err != nil {
 			return Command{}, fmt.Errorf("encode batch commands: %w", err)
 		}
@@ -160,4 +197,28 @@ func (c Command) MarshalJSON() ([]byte, error) {
 		Action string          `json:"action"`
 		Params json.RawMessage `json:"params"`
 	}{c.action, c.params})
+}
+
+func validateChild(fields Object, alias string, aliases map[string]bool) error {
+	if fields["preview"] != nil || fields["result_mode"] != nil || fields["inline"] != nil {
+		return invalid("params", "preview, inline and result_mode belong on the outer call only")
+	}
+	for _, key := range []string{"layer_id", "parent_id", "above_id"} {
+		if raw := fields[key]; raw != nil {
+			var id string
+			if err := json.Unmarshal(raw, &id); err != nil {
+				return err
+			}
+			if name, ok := strings.CutPrefix(id, "$"); ok && !aliases[name] {
+				return invalid(key, "unknown batch alias: "+id)
+			}
+		}
+	}
+	if alias != "" {
+		if aliases[alias] {
+			return invalid("as", "duplicate batch alias: "+alias)
+		}
+		aliases[alias] = true
+	}
+	return nil
 }

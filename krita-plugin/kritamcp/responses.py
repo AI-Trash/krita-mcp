@@ -15,6 +15,9 @@ def compact_layers(result):
         for key, default in (("visible", True), ("opacity", 1), ("blending_mode", "normal")):
             if node[key] != default:
                 extra[key] = node[key]
+        for key in ("locked", "inherit_alpha", "bounds"):
+            if node.get(key):
+                extra[key] = node[key]
         if node["preserve_alpha"]:
             extra["preserve_alpha"] = True
         row = [node["layer_id"], node["name"]]
@@ -38,6 +41,8 @@ def summarize(command, result):
             reply[key] = result[key]
     warnings = [note for note in result.get("warnings", ()) if note != UNDO_STEPS_NOTE]
     if command.is_batch:
+        if result.get("aliases"):
+            reply["aliases"] = result["aliases"]
         reply["completed"] = result["completed_count"]
         if "active_layer_id" in result:
             reply["active"] = result["active_layer_id"]

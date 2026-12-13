@@ -13,6 +13,7 @@ import (
 type Object map[string]json.RawMessage
 
 type Schema struct {
+	pattern              *regexp.Regexp
 	Type                 string             `json:"type,omitempty"`
 	Properties           map[string]*Schema `json:"properties,omitempty"`
 	Required             []string           `json:"required,omitempty"`
@@ -115,8 +116,8 @@ func (s *Schema) parse(raw json.RawMessage) (json.RawMessage, error) {
 		if len(s.Enum) > 0 && !slices.Contains(s.Enum, value) {
 			return nil, invalid("value", "unsupported option")
 		}
-		if s.Pattern != "" && !hexColor.MatchString(value) {
-			return nil, invalid("color", "expected #RGB, #RRGGBB or Qt #AARRGGBB")
+		if s.pattern != nil && !s.pattern.MatchString(value) {
+			return nil, invalid("value", "expected string matching "+s.Pattern)
 		}
 		return json.Marshal(value)
 	case "integer":
@@ -157,7 +158,9 @@ func (s *Schema) parse(raw json.RawMessage) (json.RawMessage, error) {
 	return raw, nil
 }
 
-var hexColor = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
+func matching(pattern string) *Schema {
+	return &Schema{Type: "string", Pattern: pattern, pattern: regexp.MustCompile(pattern)}
+}
 
 func pointer[T any](value T) *T { return &value }
 

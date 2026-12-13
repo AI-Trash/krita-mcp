@@ -12,7 +12,7 @@ MCP client -> krita-mcp (Go stdio binary) -> loopback HTTP -> Krita Python plugi
 ```
 
 - `cmd/krita-mcp/`: standalone Go entrypoint (`krita-mcp` for stdio MCP, `krita-mcp --version` for build info).
-- `internal/mcpserver/`: 37 `krita_` MCP tool registrations, schemas, and legacy string or structured JSON result formatting.
+- `internal/mcpserver/`: 39 `krita_` MCP tool registrations, schemas, and legacy string or structured JSON result formatting.
 - `internal/kritaclient/`: strict Go command/batch validation and single-attempt loopback `net/http` transport.
 - `krita-plugin/kritamcp/`: HTTP handoff and native painting on Krita's GUI thread,
   geometry preparation, generated polygon layers and selection masking, and preview export.
@@ -103,7 +103,7 @@ For Claude Desktop or another stdio MCP client, pass the absolute executable pat
 
 The server communicates with the plugin using `POST /` and
 `{"action": "stroke", "params": {...}}`. `GET /health` and `GET /info` report
-plugin health/version and capabilities; the current base plugin version is `0.6.1`.
+plugin health/version and capabilities; the current base plugin version is `0.7.0`.
 The HTTP bridge rejects every request carrying an `Origin` header and requires
 `Content-Type: application/json` for command POSTs. Browser access is not supported.
 These restrictions do not authenticate callers: local processes remain
@@ -196,6 +196,33 @@ can be used as `delete_layer` and `merge_down` batch actions. A batch cannot
 substitute a previous result's new UUID into a later command: split dependent
 work into another call after receiving the merge result.
 
+## Native editing
+
+- `krita_list_brushes` accepts category blender, smudge, wet, pencil, ink, texture or airbrush.
+  Categories match names, not engine metadata. Pass the exact installed preset to stroke
+  for real mixing. Test it with preview_brush scene blend, smudge, erase (before above,
+  after below), pressure (constant vs ramp) or stroke. Optional colors are two swatches.
+- create_layer accepts opacity, inherit_alpha and locked. Use set_layer_properties to edit
+  them; inherit_alpha clips against lower layers, preserve_alpha locks existing pixels.
+  list_layers accepts bounds=true. Use layer UUIDs, not names.
+- transform_layer operates on layer_id or the active layer: scale [sx,sy] factors,
+  rotate degrees, shear [x,y] degrees, translate [dx,dy], crop [x,y,w,h], in that order.
+  Native transforms resample content and can require several undos. Duplicate first.
+- Selection tools accept combine: replace, add, subtract, intersect or xor.
+  modify_selection changes the mask only: grow/shrink/border/feather require radius;
+  move takes absolute x,y; invert/smooth/dilate/erode need no radius.
+- get_canvas accepts mirror, columns and regions (each with rect [x,y,w,h], optional
+  label and scale), reference for comparison, or mode layers with thumbnail_size,
+  offset and limit. get_canvas_region accepts mirror and scale. Preview only.
+- Batch entries may bind create_group, create_layer, duplicate_layer, merge_down or
+  gradient_polygon using as. Only later layer_id, parent_id and above_id may reference
+  the name with a $ prefix. Aliases expire after one batch. UUIDs remain canonical.
+
+```json
+{"commands":[{"action":"create_group","as":"hair","params":{"name":"Hair"}},
+{"action":"create_layer","as":"light","params":{"name":"Light","parent_id":"$hair","inherit_alpha":true}}]}
+```
+
 ## Compact painting protocol
 
 Use one of `points` or `paths`. Each path is an independent native stroke, not a
@@ -214,10 +241,10 @@ returns a 200×200 image of the work area:
 }
 ```
 
-- On stroke and polygon operations (including polygon selection), supply
-  `viewport:[x,y,w,h]` and `coordinate_space:[width,height]` together. A batch can
-  supply both as defaults. Mapping changes point coordinates only, not pressure,
-  brush size, feather, shapes, selection rectangles or preview coordinates.
+- coordinate_space [width,height] maps to the current canvas or an optional viewport
+  [x,y,w,h]. Batch defaults apply to paths, shapes, selections, transformations and
+  preview rectangles. scale_brush_size=true also scales explicit sizes, line widths,
+  feather and radii by the geometric mean of axis scales. Outputs are canvas pixels.
 - Paint operations accept a target paint `layer_id` and restore the prior active
   layer. A generated polygon still creates a separate layer above its target.
 - On a paint call or batch, `result_mode` defaults to `summary`. Ordinary success
@@ -434,7 +461,7 @@ Batch action names **omit** `krita_` and each entry includes `params`:
 
 ## Versioning and Releases
 
-The root [`version`](version) file holds a single-line stable SemVer base (`0.6.1`,
+The root [`version`](version) file holds a single-line stable SemVer base (`0.7.0`,
 without a `v` prefix or prerelease/build suffix). The development
 [snapshot prerelease](https://github.com/AI-Trash/krita-mcp/releases/tag/snapshot)
 has been published; stable release publication is still pending.
