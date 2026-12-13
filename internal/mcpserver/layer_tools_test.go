@@ -16,8 +16,8 @@ func TestStdio_whenLayerToolsDiscovered_exposesExplicitContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixtures := map[string]json.RawMessage{
-		"krita_delete_layer": json.RawMessage(`{"type":"object","properties":{"layer_id":{"type":"string","minLength":1}},"required":["layer_id"],"additionalProperties":false}`),
-		"krita_merge_down":   json.RawMessage(`{"type":"object","properties":{"layer_id":{"type":"string","minLength":1}},"required":["layer_id"],"additionalProperties":false}`),
+		"krita_delete_layer": json.RawMessage(`{"type":"object","properties":{"layer_id":{"type":"string","minLength":1},"context":{"type":"string","minLength":1,"maxLength":64,"pattern":"\\S","default":"default"}},"required":["layer_id"],"additionalProperties":false}`),
+		"krita_merge_down":   json.RawMessage(`{"type":"object","properties":{"layer_id":{"type":"string","minLength":1},"context":{"type":"string","minLength":1,"maxLength":64,"pattern":"\\S","default":"default"}},"required":["layer_id"],"additionalProperties":false}`),
 	}
 	for _, tool := range tools.Tools {
 		if schema, exists := fixtures[tool.Name]; exists {

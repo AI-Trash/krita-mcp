@@ -57,21 +57,12 @@ func Parse(action string, raw json.RawMessage) (Command, error) {
 	if err := json.Unmarshal(params, &fields); err != nil {
 		return Command{}, fmt.Errorf("decode parameters: %w", err)
 	}
-	// Without a viewport the native document supplies the canvas dimensions.
-	if fields["viewport"] != nil && fields["coordinate_space"] == nil {
-		return Command{}, invalid("viewport", "provide both viewport and coordinate_space")
-	}
+	// Only Krita can check that a viewport has an effective coordinate_space:
+	// the batch or the active document's context (even default) may supply it.
 	if raw := fields["preview"]; len(raw) > 0 && raw[0] == '{' {
-		var options struct {
-			Region   [4]int
-			Viewport json.RawMessage
-			Space    json.RawMessage `json:"coordinate_space"`
-		}
+		var options struct{ Region [4]int }
 		if err := json.Unmarshal(raw, &options); err != nil {
 			return Command{}, invalid("preview", "invalid region")
-		}
-		if options.Viewport != nil && options.Space == nil && fields["coordinate_space"] == nil {
-			return Command{}, invalid("preview.viewport", "requires coordinate_space")
 		}
 		x, y, w, h := options.Region[0], options.Region[1], options.Region[2], options.Region[3]
 		if x < 0 || y < 0 || x > 1e9 || y > 1e9 || w > 32768 || h > 32768 || w*h > 16_000_000 {
@@ -79,6 +70,25 @@ func Parse(action string, raw json.RawMessage) (Command, error) {
 		}
 	}
 	switch action {
+	case "context":
+		operation := string(fields["operation"])
+		if operation == `"clone"` {
+			if fields["name"] == nil {
+				return Command{}, invalid("name", "clone requires a destination")
+			}
+		} else if fields["name"] != nil {
+			return Command{}, invalid("name", "only valid for clone")
+		}
+		if operation != `"create"` && operation != `"update"` {
+			for _, key := range []string{"layer_id", "coordinate_space", "scale_brush_size"} {
+				if fields[key] != nil {
+					return Command{}, invalid(key, "only valid for create or update")
+				}
+			}
+		}
+		if operation == `"delete"` && (fields["context"] == nil || string(fields["context"]) == `"default"`) {
+			return Command{}, invalid("context", "cannot delete default")
+		}
 	case "transform_layer":
 		if fields["translate"] == nil && fields["rotate"] == nil && fields["scale"] == nil && fields["shear"] == nil && fields["crop"] == nil {
 			return Command{}, invalid("transform_layer", "provide translate, rotate, scale, shear or crop")
@@ -135,7 +145,7 @@ func Parse(action string, raw json.RawMessage) (Command, error) {
 		}
 		aliases := make(map[string]bool)
 		for index, entry := range entries {
-			if _, known := actionSchemas[entry.Action]; !known || entry.Action == "batch" {
+			if _, known := actionSchemas[entry.Action]; !known || entry.Action == "batch" || entry.Action == "context" {
 				return Command{}, &BatchError{invalid("commands", fmt.Sprintf("Invalid batch action at index %d: %s", index, entry.Action))}
 			}
 			child, err := Parse(entry.Action, entry.Params)
@@ -200,6 +210,9 @@ func (c Command) MarshalJSON() ([]byte, error) {
 }
 
 func validateChild(fields Object, alias string, aliases map[string]bool) error {
+	if fields["context"] != nil {
+		return invalid("context", "only valid on the outer batch")
+	}
 	if fields["preview"] != nil || fields["result_mode"] != nil || fields["inline"] != nil {
 		return invalid("params", "preview, inline and result_mode belong on the outer call only")
 	}

@@ -28,6 +28,7 @@ def _node_id(node) -> str:
 
 
 class Action(Enum):
+    CONTEXT = "context"
     TRANSFORM_LAYER = "transform_layer"
     MODIFY_SELECTION = "modify_selection"
     NEW_CANVAS = "new_canvas"
@@ -113,6 +114,7 @@ DEFAULTS: Final = {
     Action.SELECT_BY_ALPHA: dict(threshold=1), Action.DESELECT: {},
     Action.FILL_SELECTION: dict(color=None, preserve_alpha=False, erase=False),
     Action.BATCH: dict(commands=None),
+    Action.CONTEXT: dict(operation=None, name=None, layer_id=None, coordinate_space=None, scale_brush_size=None),
 }
 
 
@@ -148,6 +150,8 @@ class Command:
     alias: str | None = None
     space: tuple | None = None
     sizes: bool = False
+    context: str = "default"
+    use_defaults: bool = False
 
     def response(self, result: Result) -> Result:
         if self.result_mode == "full":
@@ -214,6 +218,33 @@ def preview_options(value):
     return {**value, "region": tuple(rect)}
 
 
+def context_name(value):
+    if not isinstance(value, str) or not value.strip() or len(value) > 64 or "\0" in value:
+        raise CommandError("context must be a nonblank name of up to 64 characters")
+    return value
+
+
+def management(context, supplied):
+    operation = supplied.get("operation")
+    allowed = {"operation"}
+    if operation in ("create", "update"):
+        allowed.update(("layer_id", "coordinate_space", "scale_brush_size"))
+    elif operation == "clone":
+        allowed.add("name")
+        context_name(supplied.get("name"))
+    elif operation not in ("list", "get", "reset", "delete"):
+        raise CommandError("Invalid context operation")
+    if set(supplied) - allowed:
+        raise CommandError("Invalid context operation parameters")
+    if "layer_id" in supplied:
+        text(supplied["layer_id"], "layer_id")
+    if "coordinate_space" in supplied:
+        viewport([0, 0, 1, 1], supplied["coordinate_space"])
+    if type(supplied.get("scale_brush_size", False)) is not bool:
+        raise CommandError("scale_brush_size must be boolean")
+    return Command(Action.CONTEXT, MappingProxyType(dict(supplied, context=context)), context=context)
+
+
 def prepare(raw: Json, *, nested: bool = False, mapping=None, space=None, sizes=False) -> Command:
     """Normalize multi-path inputs to independent commands before queueing."""
     if not isinstance(raw, dict) or set(raw) - {"action", "params"}:
@@ -226,6 +257,11 @@ def prepare(raw: Json, *, nested: bool = False, mapping=None, space=None, sizes=
     if not isinstance(supplied, dict):
         raise CommandError("Invalid or unknown parameters")
     supplied = supplied.copy()
+    if nested and ("context" in supplied or action is Action.CONTEXT):
+        raise CommandError("Set context only on the outer batch")
+    context = context_name(supplied.pop("context", "default"))
+    if action is Action.CONTEXT:
+        return management(context, supplied)
     mode = "summary"
     preview = None
     if not nested and action in PAINT | {Action.LIST_LAYERS, Action.BATCH}:
@@ -264,7 +300,8 @@ def prepare(raw: Json, *, nested: bool = False, mapping=None, space=None, sizes=
         if "points" in supplied or not isinstance(paths, list) or not paths:
             raise CommandError("Supply either points or nonempty paths")
         children = tuple(_prepare_one(action, dict(supplied, points=points), mapping, space, sizes) for points in paths)
-        return Command(Action.BATCH, MappingProxyType({}), children, preview=preview, result_mode=mode, space=space)
+        return Command(Action.BATCH, MappingProxyType({}), children, preview=preview, result_mode=mode,
+                       space=space, context=context, use_defaults=not (space or mapping))
     if action is Action.BATCH:
         commands = supplied.get("commands")
         if nested or set(supplied) != {"commands"} or not isinstance(commands, list) or not commands:
@@ -283,9 +320,10 @@ def prepare(raw: Json, *, nested: bool = False, mapping=None, space=None, sizes=
                 children.extend(child.children)
             else:
                 children.append(child)
-        return Command(action, MappingProxyType({}), tuple(children), preview=preview, result_mode=mode, space=space)
+        return Command(action, MappingProxyType({}), tuple(children), preview=preview, result_mode=mode,
+                       space=space, context=context, use_defaults=not (space or mapping))
     command = _prepare_one(action, supplied, mapping, space, sizes)
-    return replace(command, preview=preview, result_mode=mode) if preview or mode != "summary" else command
+    return replace(command, preview=preview, result_mode=mode, context=context) if preview or mode != "summary" or context != "default" else command
 
 
 def _prepare_one(action, supplied, mapping, space=None, sizes=False):
@@ -440,7 +478,8 @@ def _prepare_one(action, supplied, mapping, space=None, sizes=False):
                 raise CommandError("Pressure stroke exceeds 1024 native calls")
     if (action is Action.GRADIENT_POLYGON or (action is Action.FILL_POLYGON and params["feather"] > 0)) and params["preserve_alpha"]:
         raise CommandError("Generated independent layers do not support preserve_alpha")
-    return Command(action, MappingProxyType(params), samples=samples, space=space, sizes=sizes)
+    return Command(action, MappingProxyType(params), samples=samples, space=space, sizes=sizes,
+                   use_defaults=action in MAPPABLE and not (mapping or space))
 
 
 @dataclass(frozen=True, slots=True)
@@ -488,6 +527,8 @@ class BatchExecution:
 
     def step(self, checkpoint: Callable[[], None]) -> Result | None:
         child = self.children[len(self.results)]
+        if self.command.context != "default":
+            child = replace(child, context=self.command.context)
         self.check_request = checkpoint
         self.executor.batch_context = self
         try:
@@ -523,6 +564,8 @@ class BatchExecution:
                       "atomic": False, **({"warnings": warnings} if warnings else {})}
             if self.aliases:
                 result["aliases"] = self.aliases
+            if document and self.command.context != "default":
+                result["active_layer_id"] = self.executor.contexts.active_id(self.command.context)
             return self.executor.with_preview(self.command, result)
         return None
 
@@ -534,6 +577,8 @@ class CommandExecutor:
         self.app = app
         self.output_dir = output_dir
         self.batch_context: BatchExecution | None = None
+        from .contexts import ContextManager
+        self.contexts = ContextManager(self)
 
     def begin(self, command: Command, checkpoint: Callable[[], None]) -> Result | BatchExecution:
         return BatchExecution(self, command) if command.is_batch else self.execute(command, checkpoint)
@@ -549,19 +594,37 @@ class CommandExecutor:
                     if result is not None:
                         return result
             checkpoint()
+            if prepared.action is Action.CONTEXT:
+                self.document()
+                return self.contexts.manage(prepared.params)
             execution_started = True
+            if prepared.action in (Action.NEW_CANVAS, Action.OPEN_FILE, Action.SAVE, Action.UNDO,
+                                   Action.REDO, Action.LIST_BRUSHES):
+                result = self.dispatch(prepared, checkpoint)
+                if prepared.action in (Action.NEW_CANVAS, Action.OPEN_FILE) and prepared.context != "default":
+                    self.contexts.defaults(prepared.context)
+                return result
+            if prepared.use_defaults:
+                space, sizes = self.contexts.defaults(prepared.context)
+                if space:
+                    prepared = replace(prepared, space=space, sizes=sizes)
             if prepared.space:
                 document = self.document()
                 mapping = viewport([0, 0, document.width(), document.height()], list(prepared.space))
                 mapped = _prepare_one(prepared.action, prepared.params, mapping, sizes=prepared.sizes)
-                prepared = replace(mapped, preview=prepared.preview, space=prepared.space)
-            if prepared.action in PAINT and prepared.params["layer_id"] is not None:
-                with self.paint_target(prepared.params["layer_id"]) as allowed:
-                    result = self.dispatch(prepared, checkpoint)
-                    if result.get("layer_id"):
-                        allowed.append(self.layer(self.document(), result["layer_id"]))
-                    return self.with_preview(prepared, result)
-            return self.with_preview(prepared, self.dispatch(prepared, checkpoint))
+                prepared = replace(mapped, preview=prepared.preview, space=prepared.space, context=prepared.context)
+            if prepared.context == "default":
+                return self.execute_current(prepared, checkpoint)
+            batch = self.batch_context
+            with self.contexts.activate(prepared.context, prepared.action.value, prepared.params):
+                if batch:
+                    batch.accept_context(batch.expected.document, batch.expected.document.activeNode())
+                    batch.check()
+                result = self.execute_current(prepared, checkpoint)
+            if batch:
+                batch.accept_context(batch.expected.document, batch.expected.document.activeNode())
+                batch.check()
+            return result
         except Exception as error:
             if not isinstance(error, (CommandError, RuntimeError, OSError, ValueError, TypeError, ImportError)):
                 import traceback
@@ -569,6 +632,15 @@ class CommandExecutor:
             return {"error": str(error), "execution_started": execution_started,
                     "outcome_uncertain": execution_started,
                     "retry_safe": False if execution_started else True}
+
+    def execute_current(self, prepared, checkpoint):
+        if prepared.action in PAINT and prepared.params["layer_id"] is not None:
+            with self.paint_target(prepared.params["layer_id"]) as allowed:
+                result = self.dispatch(prepared, checkpoint)
+                if result.get("layer_id"):
+                    allowed.append(self.layer(self.document(), result["layer_id"]))
+                return self.with_preview(prepared, result)
+        return self.with_preview(prepared, self.dispatch(prepared, checkpoint))
 
     @contextmanager
     def paint_target(self, layer_id):
@@ -608,12 +680,19 @@ class CommandExecutor:
             if options.get("source") == "export":
                 return {**result, **inline_image(filename=result["path"])}
             document = self.document()
+            if command.is_batch and command.use_defaults and options.get("region"):
+                space, _ = self.contexts.defaults(command.context)
+                if space:
+                    command = replace(command, space=space)
             if command.space and options.get("region"):
                 from .coordinates import geometry
                 options = geometry(options, viewport([0, 0, document.width(), document.height()], list(command.space)), False)
             node = document.rootNode()
             if options.get("source") == "layer" or "layer_id" in options:
-                node = self.layer(document, options.get("layer_id"))
+                layer_id = options.get("layer_id")
+                if not layer_id and command.is_batch and command.context != "default":
+                    layer_id = self.contexts.active_id(command.context)
+                node = self.layer(document, layer_id)
             source = document if node == document.rootNode() else node
             self.rgba_u8(source)
             if source.colorProfile() != SRGB_PROFILE:

@@ -49,6 +49,10 @@ func makeContracts() map[string]*Schema {
 	feedbackRegion := object(map[string]*Schema{"region": region, "scale": zoom, "layer_id": nonempty}, "region")
 	canvasRegion := object(map[string]*Schema{"rect": region, "scale": zoom, "label": text}, "rect")
 	schemas := map[string]*Schema{
+		"context": object(map[string]*Schema{
+			"operation": enumeration("create", "list", "get", "update", "clone", "reset", "delete"),
+			"name":      contextName, "layer_id": nonempty, "coordinate_space": space, "scale_brush_size": flag,
+		}, "operation"),
 		"new_canvas": object(map[string]*Schema{
 			"width": defaulted(positiveInt, "800"), "height": defaulted(positiveInt, "600"),
 			"name": defaulted(text, `"New Canvas"`), "background": defaulted(color, `"#1a1a2e"`),
@@ -170,16 +174,25 @@ func makeContracts() map[string]*Schema {
 	}
 	schemas["fill_selection"].Properties["erase"] = flag
 	schemas["list_layers"].Properties["result_mode"] = enumeration("summary", "full")
+	for _, schema := range schemas {
+		if schema.Properties == nil {
+			schema.Properties = make(map[string]*Schema)
+		}
+		schema.Properties["context"] = contextName
+	}
 	return schemas
 }
 
 func InputSchema(action string) *Schema {
-	schema := actionSchemas[action]
+	// Advertise the implicit default without injecting it into HTTP commands or batch children.
+	context := defaulted(contextName, `"default"`)
 	if action == "health" {
-		return object(nil)
+		return object(map[string]*Schema{"context": context})
 	}
+	schema := actionSchemas[action]
 	copy := *schema
 	copy.Properties = maps.Clone(schema.Properties)
+	copy.Properties["context"] = context
 	for _, name := range toolTextFields[action] {
 		field := *copy.Properties[name]
 		if len(field.AnyOf) > 0 {

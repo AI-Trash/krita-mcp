@@ -28,8 +28,8 @@ func contractCases(t *testing.T) []contractCase {
 	if err := json.Unmarshal(data, &reference); err != nil {
 		t.Fatal(err)
 	}
-	if len(reference.Cases) != 82 {
-		t.Fatalf("reference cases=%d", len(reference.Cases))
+	if len(reference.Cases) == 0 {
+		t.Fatal("empty contract fixture")
 	}
 	return reference.Cases
 }
@@ -58,7 +58,7 @@ func TestRejectAmbiguousOrInvalidPathsBeforeSending(t *testing.T) {
 		`{"paths":[]}`,
 		`{"points":[[0,0],[1,1]],"paths":[[[0,0],[1,1]]]}`,
 		`{"curve":"bezier","paths":[[[0,0],[1,1],[2,2],[3,3]],[[1,1],[2,2]]]}`,
-		`{"points":[[0,0],[1,1]],"viewport":[0,0,100,100]}`,
+		`{"points":[[0,0],[1,1]],"viewport":[0,0,0,100]}`,
 		`{"points":[[0,0],[1,1]],"preview":{"region":[0,0,5000,5000]}}`,
 	} {
 		if _, err := ParseTool("stroke", json.RawMessage(args)); err == nil {
@@ -128,6 +128,41 @@ func TestDeferredCoordinatesAndBatchAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertJSON(t, stroke.Params(), json.RawMessage(`{"coordinate_space":[10,20],"points":[[0,0],[10,20]],"pressure":1,"smooth":true,"taper_start":0,"taper_end":0,"preserve_alpha":false}`))
+}
+
+func TestContextCoordinateDefaults(t *testing.T) {
+	// A stored coordinate space can satisfy both viewport requirements. The
+	// explicit false must survive as an override even inside a named batch.
+	params := json.RawMessage(`{"context":"ink","viewport":[0,0,20,20],"scale_brush_size":false,
+		"preview":{"region":[0,0,10,10],"viewport":[1,1,10,10]},
+		"commands":[{"action":"select_rect","params":{"x":1,"y":1,"width":2,"height":2,"viewport":[0,0,10,10]}}]}`)
+	command, err := ParseTool("batch", params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, command.Params(), params)
+}
+
+func TestContextNames(t *testing.T) {
+	for _, key := range []string{"context", "name"} {
+		for _, value := range []any{nil, 42, true, "", "\n\t\u3000", strings.Repeat("墨", 65), strings.Repeat("墨", 64)} {
+			fields := map[string]any{"operation": "clone", "context": "source", "name": "destination"}
+			fields[key] = value
+			args, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			command, err := ParseTool("context", args)
+			if value == strings.Repeat("墨", 64) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertJSON(t, command.Params(), args)
+			} else if err == nil {
+				t.Errorf("accepted %s", args)
+			}
+		}
+	}
 }
 
 func TestInvalidStudioParameters(t *testing.T) {

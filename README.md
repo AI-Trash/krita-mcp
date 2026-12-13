@@ -12,12 +12,12 @@ MCP client -> krita-mcp (Go stdio binary) -> loopback HTTP -> Krita Python plugi
 ```
 
 - `cmd/krita-mcp/`: standalone Go entrypoint (`krita-mcp` for stdio MCP, `krita-mcp --version` for build info).
-- `internal/mcpserver/`: 39 `krita_` MCP tool registrations, schemas, and legacy string or structured JSON result formatting.
+- `internal/mcpserver/`: 40 `krita_` MCP tool registrations, schemas, and legacy string or structured JSON result formatting.
 - `internal/kritaclient/`: strict Go command/batch validation and single-attempt loopback `net/http` transport.
 - `krita-plugin/kritamcp/`: HTTP handoff and native painting on Krita's GUI thread,
   geometry preparation, generated polygon layers and selection masking, and preview export.
 
-Version 0.6 changes painting responses and layer identifiers. Update the Python
+Version 0.8.0 adds per-document [painting contexts](#painting-contexts). Update the Python
 plugin and Go server together and refresh client tool discovery.
 External Python server modules (`server.py`, `krita_mcp`, `krita_client`, and
 `requirements.txt`) were intentionally removed in favor of the standalone Go binary.
@@ -103,7 +103,7 @@ For Claude Desktop or another stdio MCP client, pass the absolute executable pat
 
 The server communicates with the plugin using `POST /` and
 `{"action": "stroke", "params": {...}}`. `GET /health` and `GET /info` report
-plugin health/version and capabilities; the current base plugin version is `0.7.1`.
+plugin health/version and capabilities; the current base plugin version is `0.8.0`.
 The HTTP bridge rejects every request carrying an `Origin` header and requires
 `Content-Type: application/json` for command POSTs. Browser access is not supported.
 These restrictions do not authenticate callers: local processes remain
@@ -121,7 +121,7 @@ may not inherit variables set only in an unrelated terminal.
 
 ## Tools
 
-Coordinates are canvas pixels with origin at the top-left, x rightward and y
+All tools accept an optional `context` string. By default, coordinates are canvas pixels with origin at the top-left, x rightward and y
 downward. Stroke and polygon coordinates accept finite fractional numbers;
 selection rectangles and sampled pixels use integers. Hex colors are `#RGB`,
 `#RRGGBB`, or Qt's **`#AARRGGBB`** (alpha first, not CSS RGBA ordering).
@@ -134,7 +134,8 @@ views of other documents are allowed.
 
 | Tool | Parameters / Behavior |
 |------|-----------------------|
-| `krita_health` | Check plugin connectivity |
+| `krita_context` | Manage [painting contexts](#painting-contexts): required `operation`; optional `context`, `name` (clone destination), `layer_id`, `coordinate_space`, `scale_brush_size` |
+| `krita_health` | Check plugin connectivity; validates `context` but does not access document state |
 | `krita_new_canvas` | `width=800, height=600, name='New Canvas', background='#1a1a2e'`; color only on Background, transparent paint layer active |
 | `krita_set_color` | `color`: set foreground |
 | `krita_set_brush` | `preset, exact_match, size, opacity, flow, rotation, eraser`: change native settings |
@@ -195,6 +196,69 @@ no longer valid. Both tools require an explicit ID, reject extra arguments, and
 can be used as `delete_layer` and `merge_down` batch actions. A batch cannot
 substitute a previous result's new UUID into a later command: split dependent
 work into another call after receiving the merge result.
+
+## Painting contexts
+
+Pass `context` on **each call**. Omitting it or passing `"default"` uses the live
+Krita GUI. There is no global switch. A name is a nonblank string of 1–64
+characters, never a path. Contexts belong to the **active document**, with a
+limit of 64 including `default`. The same name in another document refers to
+separate state. Ordinary document calls create a missing name on first use,
+copying the default brush settings, foreground color and active layer but
+starting with no selection.
+
+- **Isolated by name:** active layer, brush preset, size, opacity, flow, rotation,
+  eraser, foreground color, selection mask and coordinate defaults. Named calls
+  do not leave their painting settings in the interactive GUI. Callers using the
+  same name share those settings.
+- **Shared by everyone:** the active document, pixels, layer tree and layer
+  properties, undo/redo history and files (including preview filenames).
+  A context is **not access control** or a private canvas. Use different layers
+  for different agents. An undo can affect another agent's work, and opening a
+  new document changes the target for everyone. Krita still runs commands on
+  its GUI thread.
+
+For example, give one agent `ink` and have it use that name on every tool.
+Call `krita_context` separately from batches. On `krita_batch`, set `context`
+only on the outer call; neither a child `context` parameter nor an action named
+`context` is allowed.
+
+```json
+{"name":"krita_context","arguments":{"operation":"create","context":"ink","coordinate_space":[1000,1000],"scale_brush_size":true}}
+```
+
+```json
+{"name":"krita_batch","arguments":{"context":"ink","commands":[
+  {"action":"create_layer","params":{"name":"Ink"}},
+  {"action":"set_color","params":{"color":"#274055"}},
+  {"action":"stroke","params":{"points":[[100,100],[900,900]],"size":3}}
+]}}
+```
+
+`krita_context` requires `operation`. `context` names the target or source:
+
+| Operation | Behavior |
+|---|---|
+| `create` | Create a new name. Optionally set `layer_id`, `coordinate_space` or `scale_brush_size`. |
+| `list` | Return the active document's `contexts` array. |
+| `get` | Inspect an existing context without creating it. |
+| `update` | Change `layer_id`, `coordinate_space` or `scale_brush_size` on an existing context. Omitted settings stay unchanged. |
+| `clone` | Copy state, including the selection, into an independent context. Supply the destination in `name`, e.g. `{"operation":"clone","context":"ink","name":"detail"}`. No layers or pixels are copied. |
+| `reset` | Reinitialize painting state while keeping the name. |
+| `delete` | Release an existing context without deleting artwork. Cannot delete `default`. |
+
+`create`, `get`, `update`, `clone` and `reset` return a flat object with
+`context`, `layer_id`, `preset`, `size`, `color`, `opacity`, `flow`, `rotation`,
+`eraser`, `selection` (null or bounds), `coordinate_space` and `scale_brush_size`.
+The coordinate defaults apply on tools that support them. Use two positive
+numbers `[width,height]` and a boolean; explicit call options, including `false`,
+override stored defaults without changing them.
+
+If a saved layer UUID disappears, for example after another agent merges layers,
+painting must not silently move to the GUI's active layer. Use `krita_list_layers`
+to find a valid UUID, then `krita_set_active_layer` with the affected `context`
+or `krita_context` with `operation:"update"` and `layer_id`. Use `reset` instead
+if you want to discard that context's painting settings.
 
 ## Native editing
 
@@ -351,7 +415,7 @@ total command-count or aggregate work budget, client-side chunking, job API, or
 automatic retry. Only the plugin schedules incremental execution on Krita's main
 thread. Requests wake the GUI through a queued Qt signal instead of polling.
 Each turn runs one child before yielding, without interleaving other requests.
-A document/view/layer context change stops the batch and reports its
+An unexpected document, view or layer change stops the batch and reports its
 completed prefix. Individual native paint calls cannot pause and are not split into
 smaller strokes; they can still block the GUI until they finish. Runtime execution
 is sequential, **not atomic**: there is no atomic parameter, snapshot,
@@ -466,7 +530,7 @@ Batch action names **omit** `krita_` and each entry includes `params`:
 
 ## Versioning and Releases
 
-The root [`version`](version) file holds a single-line stable SemVer base (`0.7.1`,
+The root [`version`](version) file holds a single-line stable SemVer base (`0.8.0`,
 without a `v` prefix or prerelease/build suffix). The development
 [snapshot prerelease](https://github.com/AI-Trash/krita-mcp/releases/tag/snapshot)
 has been published; stable release publication is still pending.

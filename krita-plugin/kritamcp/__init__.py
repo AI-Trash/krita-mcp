@@ -49,7 +49,9 @@ class KritaMCPExtension(Extension):
             application.aboutToQuit.connect(self.cleanup)
 
     def setup(self):
-        pass
+        notifier = Krita.instance().notifier()
+        notifier.setActive(True)
+        notifier.imageClosed.connect(self.executor.contexts.prune, Qt.QueuedConnection)
 
     def createActions(self, window):
         if self.closed:

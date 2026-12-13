@@ -580,6 +580,22 @@ class CommandTests(unittest.TestCase):
         self.assertFalse(self.app.triggers)
         self.assertFalse(self.node.calls)
 
+    def test_child_context_switch_is_rejected_before_first_write(self):
+        first = {"action": "stroke", "params": {"points": [[1, 1], [4, 4]]}}
+        for child in ({"action": "set_color", "params": {"context": "other", "color": "red"}},
+                      {"action": "context", "params": {"operation": "reset"}}):
+            result = self.run_command("batch", commands=[first, child], context="hair")
+            self.assertFalse(result["execution_started"])
+            self.assertFalse(self.node.calls)
+
+    def test_context_validation_and_multi_path_inheritance(self):
+        for name in ("", "  ", "x" * 65, 1, None):
+            with self.assertRaises(commands.CommandError):
+                commands.prepare({"action": "get_current_brush", "params": {"context": name}})
+        multi = commands.prepare({"action": "stroke", "params": {
+            "context": "hair", "paths": [[[0, 0], [1, 1]], [[2, 2], [3, 3]]]}})
+        self.assertEqual(multi.context, "hair")
+        self.assertTrue(multi.use_defaults)
     def test_default_stroke_uses_one_real_qt_path(self):
         result = self.run_command("stroke", points=[[10, 10], [20, 30], [40, 10]])
 

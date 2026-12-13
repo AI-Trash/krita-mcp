@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"unicode/utf8"
 )
 
 type Object map[string]json.RawMessage
@@ -25,6 +26,7 @@ type Schema struct {
 	Maximum              *float64           `json:"maximum,omitempty"`
 	ExclusiveMinimum     *float64           `json:"exclusiveMinimum,omitempty"`
 	MinLength            int                `json:"minLength,omitempty"`
+	MaxLength            int                `json:"maxLength,omitempty"`
 	Pattern              string             `json:"pattern,omitempty"`
 	Items                *Schema            `json:"items,omitempty"`
 	PrefixItems          []*Schema          `json:"prefixItems,omitempty"`
@@ -113,6 +115,9 @@ func (s *Schema) parse(raw json.RawMessage) (json.RawMessage, error) {
 		if len(value) < s.MinLength {
 			return nil, invalid("value", "must not be empty")
 		}
+		if s.MaxLength > 0 && utf8.RuneCountInString(value) > s.MaxLength {
+			return nil, invalid("value", fmt.Sprintf("must be at most %d characters", s.MaxLength))
+		}
 		if len(s.Enum) > 0 && !slices.Contains(s.Enum, value) {
 			return nil, invalid("value", "unsupported option")
 		}
@@ -156,6 +161,12 @@ func (s *Schema) parse(raw json.RawMessage) (json.RawMessage, error) {
 		}
 	}
 	return raw, nil
+}
+
+// JSON Schema uses Unicode whitespace; Go's regexp \s is ASCII only.
+var contextName = &Schema{
+	Type: "string", MinLength: 1, MaxLength: 64, Pattern: `\S`,
+	pattern: regexp.MustCompile(`[^[:space:]\p{Z}\x{85}\x1c-\x1f]`),
 }
 
 func matching(pattern string) *Schema {

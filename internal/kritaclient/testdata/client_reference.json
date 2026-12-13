@@ -1,4 +1,4 @@
-{"source":"Python external-client contract captured before removal; Pydantic 2.14.1","cases":[
+{"source":"Python external-client contract captured before removal; Pydantic 2.14.1; Go context updates through 0.8","cases":[
 {"action":"new_canvas","params":{},"valid":true,"payload":{"action":"new_canvas","params":{"width":800,"height":600,"name":"New Canvas","background":"#1a1a2e"}}},
 {"action":"set_color","params":{"color":"#80123456"},"valid":true,"payload":{"action":"set_color","params":{"color":"#80123456"}}},
 {"action":"set_brush","params":{"preset":null,"size":1,"opacity":0},"valid":true,"payload":{"action":"set_brush","params":{"size":1,"opacity":0.0}}},
@@ -80,5 +80,27 @@
 {"action":"batch","params":{"commands":[{"action":"missing","params":{}}]},"valid":false},
 {"action":"batch","params":{"commands":[{"action":"undo"}]},"valid":false},
 {"action":"batch","params":{"commands":[{"action":"undo","params":null}]},"valid":false},
-{"action":"batch","params":{"commands":[{"action":"undo","params":{},"extra":true}]},"valid":false}
+{"action":"batch","params":{"commands":[{"action":"undo","params":{},"extra":true}]},"valid":false},
+{"action":"context","params":{"operation":"create","context":"Hair","coordinate_space":[500.5,300],"scale_brush_size":true,"layer_id":"layer-1"},"valid":true,"payload":{"action":"context","params":{"operation":"create","context":"Hair","coordinate_space":[500.5,300],"scale_brush_size":true,"layer_id":"layer-1"}}},
+{"action":"context","params":{"operation":"list"},"valid":true,"payload":{"action":"context","params":{"operation":"list"}}},
+{"action":"context","params":{"operation":"get"},"valid":true,"payload":{"action":"context","params":{"operation":"get"}}},
+{"action":"context","params":{"operation":"update","context":"Hair","scale_brush_size":false},"valid":true,"payload":{"action":"context","params":{"operation":"update","context":"Hair","scale_brush_size":false}}},
+{"action":"context","params":{"operation":"clone","context":"Hair","name":"Strands"},"valid":true,"payload":{"action":"context","params":{"operation":"clone","context":"Hair","name":"Strands"}}},
+{"action":"context","params":{"operation":"reset","context":"Hair"},"valid":true,"payload":{"action":"context","params":{"operation":"reset","context":"Hair"}}},
+{"action":"context","params":{"operation":"delete","context":"Hair"},"valid":true,"payload":{"action":"context","params":{"operation":"delete","context":"Hair"}}},
+{"action":"set_brush","params":{"context":"../髪","size":12.5},"valid":true,"payload":{"action":"set_brush","params":{"context":"../髪","size":12.5}}},
+{"action":"undo","params":{"context":"default"},"valid":true,"payload":{"action":"undo","params":{"context":"default"}}},
+{"action":"batch","params":{"context":"Hair","commands":[{"action":"deselect","params":{}}]},"valid":true,"payload":{"action":"batch","params":{"context":"Hair","commands":[{"action":"deselect","params":{}}]}}},
+{"action":"context","params":{},"valid":false},
+{"action":"context","params":{"operation":"activate"},"valid":false},
+{"action":"context","params":{"operation":"clone"},"valid":false},
+{"action":"context","params":{"operation":"create","name":"Hair"},"valid":false},
+{"action":"context","params":{"operation":"delete"},"valid":false},
+{"action":"context","params":{"operation":"delete","context":"default"},"valid":false},
+{"action":"context","params":{"operation":"update","coordinate_space":[1,0]},"valid":false},
+{"action":"context","params":{"operation":"update","scale_brush_size":1},"valid":false},
+{"action":"context","params":{"operation":"reset","layer_id":"a"},"valid":false},
+{"action":"batch","params":{"commands":[{"action":"undo","params":{"context":"default"}}]},"valid":false},
+{"action":"batch","params":{"commands":[{"action":"context","params":{"operation":"list"}}]},"valid":false},
+{"action":"batch","params":{"commands":[{"action":"undo","context":"a","params":{}}]},"valid":false}
 ]}

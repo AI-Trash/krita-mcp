@@ -19,6 +19,7 @@ import (
 )
 
 var toolArguments = map[string]json.RawMessage{
+	"context":           json.RawMessage(`{"operation":"get"}`),
 	"transform_layer":   json.RawMessage(`{"translate":[-4,2],"rotate":30,"scale":[1.5,1],"shear":[5,0],"crop":[0,0,40,50]}`),
 	"modify_selection":  json.RawMessage(`{"operation":"move","x":0,"y":-2}`),
 	"preview_brush":     json.RawMessage(`{"preset":"Basic","scene":"blend","colors":["#f00","#00f"],"size":8.5,"flow":0.5,"rotation":45,"eraser":false,"exact_match":true}`),

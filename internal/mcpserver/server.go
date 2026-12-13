@@ -14,7 +14,7 @@ import (
 func New(implementation *mcp.Implementation, client *kritaclient.Client) *mcp.Server {
 	server := mcp.NewServer(implementation, nil)
 	for action, description := range descriptions {
-		tool := &mcp.Tool{Name: "krita_" + action, Description: description, InputSchema: kritaclient.InputSchema(action)}
+		tool := &mcp.Tool{Name: "krita_" + action, Description: description + contextScope, InputSchema: kritaclient.InputSchema(action)}
 		words := strings.Split(tool.Name, "_")
 		for index, word := range words {
 			words[index] = strings.ToUpper(word[:1]) + word[1:]

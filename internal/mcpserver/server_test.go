@@ -61,6 +61,59 @@ func TestStdio_whenBuiltBinary_allToolsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestContextScopeAndRouting(t *testing.T) {
+	plugin := newPlugin(t)
+	session := connectMemory(t, plugin)
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		for _, term := range []string{"context", "live GUI", "active layer", "brush", "color", "selection", "coordinate", "same name", "active document", "pixels", "layer tree", "properties", "history", "files", "No access control"} {
+			if !strings.Contains(tool.Description, term) {
+				t.Errorf("%s omits %q from context scope", tool.Name, term)
+			}
+		}
+		var args map[string]json.RawMessage
+		if err := json.Unmarshal(toolArguments[strings.TrimPrefix(tool.Name, "krita_")], &args); err != nil {
+			t.Fatal(err)
+		}
+		args["context"] = json.RawMessage(`"../ink"`)
+		before := len(plugin.received())
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool.Name, Arguments: args})
+		if err != nil || result.IsError {
+			t.Fatalf("%s result=%+v error=%v", tool.Name, result, err)
+		}
+		requests := plugin.received()[before:]
+		if len(requests) != 1 {
+			t.Fatalf("%s: requests=%v", tool.Name, requests)
+		}
+		request := requests[0]
+		if tool.Name == "krita_health" {
+			if request.Method != "GET" || request.Path != "/health" {
+				t.Fatalf("health route: %+v", request)
+			}
+			continue
+		}
+		var body struct{ Params struct{ Context string } }
+		if err := json.Unmarshal(request.Body, &body); err != nil || body.Params.Context != "../ink" || request.Path != "/" {
+			t.Errorf("%s lost or misrouted context: %+v", tool.Name, request)
+		}
+	}
+}
+
+func TestContextBatchErrorsPreventHTTP(t *testing.T) {
+	plugin := newPlugin(t)
+	session := connectMemory(t, plugin)
+	for _, child := range []string{`{"action":"context","params":{"operation":"list"}}`, `{"action":"undo","params":{"context":"ink"}}`} {
+		args := json.RawMessage(`{"context":"ink","commands":[{"action":"undo","params":{}},` + child + `]}`)
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_batch", Arguments: args})
+		if err != nil || result.IsError || !strings.Contains(result.Content[0].(*mcp.TextContent).Text, "index 1") || len(plugin.received()) != 0 {
+			t.Fatalf("child=%s result=%+v error=%v", child, result, err)
+		}
+	}
+}
+
 func TestTools_whenInvalidInputs_preventHTTP(t *testing.T) {
 	plugin := newPlugin(t)
 	session := connectMemory(t, plugin)
@@ -69,6 +122,10 @@ func TestTools_whenInvalidInputs_preventHTTP(t *testing.T) {
 		{"stroke", `{"points":[[0,0],[1,1]],"curve":"bezier"}`},
 		{"draw_shape", `{"shape":"line","x":0,"y":0,"line_width":2}`},
 		{"gradient_polygon", `{"points":[[0,0],[1,0],[0,1]],"color":"#000","gradient_end_color":"#fff","preserve_alpha":true}`},
+		{"health", `{"context":"\u3000"}`}, {"undo", `{"context":null}`},
+		{"set_color", `{"context":false,"color":"#fff"}`},
+		{"context", `{"operation":"get","coordinate_space":[100,200]}`},
+		{"context", `{"operation":"clone","name":"  "}`},
 		{"health", `{"extra":1}`}, {"new_canvas", `{"width":true}`},
 		{"set_layer_properties", `{"opacity":"0.5"}`},
 		{"get_canvas_region", `{"x":-1,"y":0,"width":2,"height":2}`},
