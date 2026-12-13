@@ -34,7 +34,7 @@ func makeContracts() map[string]*Schema {
 	preview := maps.Clone(brush)
 	preview["filename"] = defaulted(nonempty, `"brush.png"`)
 	preview["color"] = nullable(color)
-	preview["scene"] = enumeration("stroke", "blend", "smudge", "erase", "pressure")
+	preview["scene"] = enumeration("stroke", "blend", "smudge", "deform", "erase", "pressure")
 	preview["colors"] = &Schema{Type: "array", Items: color, MinItems: 2, MaxItems: 2}
 	gradient := maps.Clone(polygonFields)
 	gradient["color"] = color
@@ -97,7 +97,7 @@ func makeContracts() map[string]*Schema {
 		"open_file":    object(map[string]*Schema{"path": nonempty}, "path"),
 		"get_color_at": object(map[string]*Schema{"x": integer, "y": integer}, "x", "y"),
 		"list_brushes": object(map[string]*Schema{
-			"category": enumeration("blender", "smudge", "wet", "airbrush", "pencil", "ink", "texture"),
+			"category": enumeration("blender", "smudge", "deform", "wet", "airbrush", "pencil", "ink", "texture"),
 			"filter":   defaulted(text, `""`), "limit": defaulted(&Schema{Type: "integer", Minimum: pointer(1.0), Maximum: pointer(10000.0)}, "20"),
 		}),
 		"fill_polygon":     object(polygonFields, "points"),

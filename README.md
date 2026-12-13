@@ -103,7 +103,7 @@ For Claude Desktop or another stdio MCP client, pass the absolute executable pat
 
 The server communicates with the plugin using `POST /` and
 `{"action": "stroke", "params": {...}}`. `GET /health` and `GET /info` report
-plugin health/version and capabilities; the current base plugin version is `0.7.0`.
+plugin health/version and capabilities; the current base plugin version is `0.7.1`.
 The HTTP bridge rejects every request carrying an `Origin` header and requires
 `Content-Type: application/json` for command POSTs. Browser access is not supported.
 These restrictions do not authenticate callers: local processes remain
@@ -198,10 +198,15 @@ work into another call after receiving the merge result.
 
 ## Native editing
 
-- `krita_list_brushes` accepts category blender, smudge, wet, pencil, ink, texture or airbrush.
-  Categories match names, not engine metadata. Pass the exact installed preset to stroke
-  for real mixing. Test it with preview_brush scene blend, smudge, erase (before above,
-  after below), pressure (constant vs ramp) or stroke. Optional colors are two swatches.
+- `krita_list_brushes` accepts category blender, smudge, deform, wet, pencil, ink, texture or airbrush.
+  Matches are name hints, not engine metadata. Preview scenes: stroke, pressure (constant vs ramp),
+  blend, smudge, erase and deform (top before, bottom after). Optional colors set two swatches
+  or the grid background and lines. The scene selects a test pattern, not the preset.
+- To push an existing contour, find a candidate with `{"category":"deform"}`, then try
+  `krita_preview_brush` with e.g. `{"scene":"deform","preset":"v) Distort Move","exact_match":true,"size":56}`.
+  Look for bent lines, not extra paint. Use the exact tested preset with `krita_stroke` on a
+  duplicate containing pixels, without taper or pressure to preserve path continuity.
+  This uses the brush engine, not the Liquify transform tool.
 - create_layer accepts opacity, inherit_alpha and locked. Use set_layer_properties to edit
   them; inherit_alpha clips against lower layers, preserve_alpha locks existing pixels.
   list_layers accepts bounds=true. Use layer UUIDs, not names.
@@ -461,7 +466,7 @@ Batch action names **omit** `krita_` and each entry includes `params`:
 
 ## Versioning and Releases
 
-The root [`version`](version) file holds a single-line stable SemVer base (`0.7.0`,
+The root [`version`](version) file holds a single-line stable SemVer base (`0.7.1`,
 without a `v` prefix or prerelease/build suffix). The development
 [snapshot prerelease](https://github.com/AI-Trash/krita-mcp/releases/tag/snapshot)
 has been published; stable release publication is still pending.

@@ -303,7 +303,7 @@ def _prepare_one(action, supplied, mapping, space=None, sizes=False):
     if action is Action.PREVIEW_BRUSH:
         from . import brushes
         brushes.validate(params)
-    if action is Action.LIST_BRUSHES and params["category"] not in (None, "blender", "smudge", "wet", "airbrush", "pencil", "ink", "texture"):
+    if action is Action.LIST_BRUSHES and params["category"] not in (None, "blender", "smudge", "deform", "wet", "airbrush", "pencil", "ink", "texture"):
         raise CommandError("Unknown brush category")
     if action in (Action.GET_CANVAS, Action.GET_CANVAS_REGION):
         from . import proof
@@ -757,6 +757,9 @@ class CommandExecutor:
             raise CommandError("Could not create brush preview")
         try:
             node = sample.createNode("Sample", "paintlayer")
+            if params["scene"] == "deform":
+                from .brushes import seed_grid
+                seed_grid(node, params["colors"])
             if not sample.rootNode().addChildNode(node, None):
                 raise CommandError("Could not attach sample layer")
             sample.setActiveNode(node)

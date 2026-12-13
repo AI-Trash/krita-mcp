@@ -2020,6 +2020,18 @@ class CommandTests(unittest.TestCase):
         for field in ({"flow": 2}, {"rotation": 361}, {"eraser": 1}, {"exact_match": "false"}):
             self.assertIn("error", self.run_command("set_brush", **field))
 
+    def test_deform_category_and_preview_grid(self):
+        brushes = importlib.import_module(PACKAGE + ".brushes")
+        for preset in ("v) Distort Move", "DISTORT grow", "De-form", "液化"):
+            self.assertTrue(brushes.matches(preset, "deform"))
+        self.assertFalse(brushes.matches("Brush remover", "deform"))
+        sample = self.document.createNode("Sample", "paintlayer")
+        brushes.seed_grid(sample, ["#ffffff", "#112233"])
+        pixels = sample.pixels
+        self.assertEqual(pixels[:512*80*4], pixels[512*80*4:])
+        self.assertEqual(pixels[:4], bytes.fromhex("332211ff"))
+        self.assertEqual(pixels[32:36], bytes.fromhex("ffffffff"))
+
     def test_get_current_brush_and_persistent_opacity(self):
         self.run_command("set_brush", size=33, opacity=.25)
 

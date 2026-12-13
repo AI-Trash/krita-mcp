@@ -10,13 +10,14 @@ import re
 _CATEGORIES = {
     "blender": ("blend", "mixer", "mixing", "smudg"),
     "smudge": ("smudg", "smear", "finger", "push", "blend"),
+    "deform": ("deform", "distort", "liquify", "warp", "pinch", "bloat", "twirl"),
     "wet": ("wet", "watercolor", "watercolour", "aquarelle", "wash"),
     "airbrush": ("airbrush", "spray"),
     "pencil": ("pencil", "graphite", "charcoal", "sketch"),
     "ink": ("ink", "calligraph", "fineliner", "liner", "nib"),
     "texture": ("textur", "grain", "bristle", "chalk", "sponge", "pattern", "noise"),
 }
-_SCENES = ("stroke", "blend", "smudge", "erase", "pressure")
+_SCENES = ("stroke", "blend", "smudge", "deform", "erase", "pressure")
 _DEFAULT_COLORS = ("#ef7047", "#397bc9")
 
 
@@ -29,6 +30,8 @@ def matches(name: str, category: str | None) -> bool:
         # Avoid matching pencil as pen, or pink as ink.
         return any(word == "pen" or word.startswith(_CATEGORIES["ink"])
                    for word in re.findall(r"[a-z]+", folded))
+    if category == "deform" and any(term in name for term in ("形变", "变形", "扭曲", "液化")):
+        return True
     compact = re.sub(r"[^a-z]+", "", folded)
     return any(term in compact for term in _CATEGORIES.get(category, ()))
 
@@ -36,7 +39,7 @@ def matches(name: str, category: str | None) -> bool:
 def validate(params) -> None:
     """Validate scene options before creating or activating a sample view."""
     if params.get("scene", "stroke") not in _SCENES:
-        raise ValueError("scene must be stroke, blend, smudge, erase or pressure")
+        raise ValueError("scene must be stroke, blend, smudge, deform, erase or pressure")
     colors = params.get("colors")
     if colors is None:
         return
@@ -62,6 +65,26 @@ def _brush(executor, document, node, view, params):
     else:
         with executor.brush(document, node, params, sample_view=view):
             yield
+
+
+def seed_grid(node, colors):
+    """Seed two pixel-identical grids before attaching the temporary RGBA/U8 layer."""
+    from PyQt5.QtGui import QColor, QImage, QPainter, QPen
+
+    background, lines = colors or ("#f5f7fa", "#204760")
+    tile = QImage(512, 80, QImage.Format_ARGB32)
+    tile.fill(QColor(background))
+    painter = QPainter(tile)
+    try:
+        painter.setPen(QPen(QColor(lines), 2))
+        for x in range(0, 512, 16):
+            painter.drawLine(x, 0, x, 79)
+        for y in range(8, 80, 16):
+            painter.drawLine(0, y, 511, y)
+    finally:
+        painter.end()
+    if not node.setPixelData(tile.constBits().asstring(tile.sizeInBytes()) * 2, 0, 0, 512, 160):
+        raise RuntimeError("Could not seed deformation preview")
 
 
 def _swatches(executor, document, node, view, colors):
@@ -135,6 +158,9 @@ def sample(executor, sample_document, node, view, params) -> dict:
                     path.moveTo(202, 101)
                     path.cubicTo(394, 101, 118, 120, 296, 120)
                     path.cubicTo(394, 120, 118, 139, 310, 139)
+                elif scene == "deform":
+                    path.moveTo(192, 120)
+                    path.cubicTo(234, 68, 278, 172, 320, 120)
                 else:  # erase
                     path.moveTo(62, 132)
                     path.cubicTo(174, 68, 338, 172, 450, 108)
