@@ -18,7 +18,7 @@ from uuid import uuid4
 
 Json: TypeAlias = str | int | float | bool | None | list["Json"] | dict[str, "Json"]
 Result: TypeAlias = dict[str, Json]
-VERSION: Final = "0.9.0"
+VERSION: Final = "0.10.0"
 MAX_PENDING: Final = 32
 MAX_FINISHED: Final = 128
 MAX_RESULT_BYTES: Final = 64 * 1024 * 1024

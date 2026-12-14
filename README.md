@@ -17,7 +17,7 @@ MCP client -> krita-mcp (Go stdio binary) -> loopback HTTP -> Krita Python plugi
 - `krita-plugin/kritamcp/`: HTTP handoff and native painting on Krita's GUI thread,
   geometry preparation, generated polygon layers and selection masking, and preview export.
 
-Version 0.9.0 changes the tool surface. Update the Python plugin and Go binary together,
+Version 0.10.0 changes the tool surface. Update the Python plugin and Go binary together,
 restart Krita and refresh tool discovery. No model calls or API keys are required.
 
 ## Installation
@@ -100,7 +100,7 @@ For Claude Desktop or another stdio MCP client, pass the absolute executable pat
 
 The server communicates with the plugin using `POST /` and
 `{"action": "stroke", "params": {...}}`. `GET /health` and `GET /info` report
-plugin health/version and capabilities; the current base plugin version is `0.9.0`.
+plugin health/version and capabilities; the current base plugin version is `0.10.0`.
 The HTTP bridge rejects every request carrying an `Origin` header and requires
 `Content-Type: application/json` for command POSTs. Browser access is not supported.
 These restrictions do not authenticate callers: local processes remain
@@ -508,7 +508,7 @@ changed. Pressure operations may need multiple steps. Save checkpoints.
 
 ## Versioning and Releases
 
-The root [`version`](version) file holds a stable SemVer base (`0.9.0`, without a `v` prefix).
+The root [`version`](version) file holds a stable SemVer base (`0.10.0`, without a `v` prefix).
 
 - **`main` (stable releases)**: Pushing to `main` publishes `v<VERSION>` as a
   non-prerelease using `andelf/nightly-release`, as in LavaFishing. Reusing a
@@ -525,8 +525,7 @@ The root [`version`](version) file holds a stable SemVer base (`0.9.0`, without 
   UPX installation, plugin packaging, GoReleaser build, and release publication.
   There are no PR triggers or verification jobs. Each checks out the exact event
   SHA with full history and grants `contents: write` for publication.
-  Snapshot publication has produced the linked prerelease; the stable publication
-  path has not yet been verified by an actual stable release.
+  Stable and snapshot publication have both been verified on GitHub.
 - **Release artifacts**: The workflows and [`.goreleaser.yaml`](.goreleaser.yaml)
   use GoReleaser `v2.18.3` and UPX `v5.2.1` (installed via
   `jaxxstorm/action-install-gh-release`) to build six CGO-disabled server archives
