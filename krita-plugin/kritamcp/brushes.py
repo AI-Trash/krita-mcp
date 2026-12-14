@@ -4,6 +4,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 import re
 
+from .brush_state import BrushState, temporary_brush
+
 
 # Preset resources expose names, not a reliable engine/category classification.
 # A brush may belong to several categories (e.g. Blender Wet).
@@ -40,6 +42,14 @@ def validate(params) -> None:
     """Validate scene options before creating or activating a sample view."""
     if params.get("scene", "stroke") not in _SCENES:
         raise ValueError("scene must be stroke, blend, smudge, deform, erase or pressure")
+    names = params.get("presets")
+    if names is not None:
+        if params.get("preset") is not None or not isinstance(names, list) or not 2 <= len(names) <= 12:
+            raise ValueError("Supply preset or 2..12 exact presets")
+        if any(not isinstance(n, str) or not n.strip() or len(n) > 4096 or "\0" in n for n in names):
+            raise ValueError("Expected nonblank preset names")
+        if len(set(names)) != len(names):
+            raise ValueError("Compare distinct presets")
     colors = params.get("colors")
     if colors is None:
         return
@@ -51,20 +61,6 @@ def validate(params) -> None:
         if (not isinstance(value, str) or not 1 <= len(value) <= 4096
                 or "\0" in value or not QColor(value).isValid()):
             raise ValueError("colors must contain two valid color strings")
-
-
-@contextmanager
-def _brush(executor, document, node, view, params):
-    # Krita can remember edits per preset. Undo the overrides while that
-    # preset is still selected, then restore the original view's brush.
-    if params.get("preset"):
-        preset = {"preset": params["preset"], "exact_match": params.get("exact_match", False)}
-        with executor.brush(document, node, preset, sample_view=view):
-            with executor.brush(document, node, dict(params, preset=None), sample_view=view):
-                yield
-    else:
-        with executor.brush(document, node, params, sample_view=view):
-            yield
 
 
 def seed_grid(node, colors):
@@ -91,11 +87,11 @@ def _swatches(executor, document, node, view, colors):
     """Lay down identical touching bands on the actual paint device."""
     from PyQt5.QtCore import QPoint
 
-    seed = dict(preset="b) Basic-1", exact_match=True, eraser=False,
+    seed = dict(preset="b) Basic-1", exact_match=True, eraser=False, blending_mode="normal",
                 size=60, opacity=1, flow=1, rotation=0)
-    with _brush(executor, document, node, view, seed):
+    with temporary_brush(executor.app, document, node, view, seed):
         for color, start, end in ((colors[0], 50, 256), (colors[1], 278, 462)):
-            with executor.brush(document, node, {"color": color}, sample_view=view):
+            with temporary_brush(executor.app, document, node, view, {"color": color}):
                 for y in (40, 120):
                     node.paintLine(QPoint(start, y), QPoint(end, y), 1.0, 1.0, "ForegroundColor")
 
@@ -131,8 +127,8 @@ def sample(executor, sample_document, node, view, params) -> dict:
     if scene == "erase":
         params = dict(params, eraser=True)
 
-    with _brush(executor, sample_document, node, view, params):
-        state = executor.brush_state(view)
+    with temporary_brush(executor.app, sample_document, node, view, params):
+        state = BrushState.capture(view).describe()
         if scene == "stroke":
             # Preserve the full-size single-stroke preview.
             path = QPainterPath()

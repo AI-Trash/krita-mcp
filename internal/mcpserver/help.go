@@ -1,0 +1,124 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+
+	"github.com/AI-Trash/krita-mcp/internal/kritaclient"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// Examples use public arguments. Group routing and parameter rules come from the contract.
+var examples = map[string]string{
+	"new_canvas":           `{"width":640,"height":480}`,
+	"open_file":            `{"path":"/art/study.kra"}`,
+	"save":                 `{"path":"/art/study.kra"}`,
+	"draw":                 `{"code":"ink #243146 5; M10 80 Q40 15 70 80","blending_mode":"multiply"}`,
+	"get_canvas":           `{"scale":0.5}`,
+	"get_canvas_region":    `{"region":[10,12,140,90],"scale":2}`,
+	"get_color_at":         `{"pixel":[32,40]}`,
+	"create_layer":         `{"name":"Ink"}`,
+	"create_group":         `{"name":"Sketch"}`,
+	"set_active_layer":     `{"layer_id":"<layer UUID>"}`,
+	"move_layer":           `{"layer_id":"<layer UUID>","parent_id":"<group UUID>"}`,
+	"set_layer_properties": `{"opacity":0.7}`,
+	"duplicate_layer":      `{"layer_id":"<layer UUID>","name":"Trial"}`,
+	"transform_layer":      `{"translate":[15,-4]}`,
+	"merge_down":           `{"layer_id":"<layer UUID>"}`,
+	"ungroup":              `{"layer_id":"<group UUID>"}`,
+	"delete_layer":         `{"layer_id":"<layer UUID>"}`,
+	"list_layers":          `{"bounds":true}`,
+	"select_rect":          `{"x":0,"y":0,"width":80,"height":80}`,
+	"select_ellipse":       `{"x":10,"y":10,"width":50,"height":30}`,
+	"select_polygon":       `{"points":[[1,2],[15,8],[4,18]]}`,
+	"select_by_alpha":      `{"threshold":128}`,
+	"modify_selection":     `{"operation":"grow","radius":4}`,
+	"fill_selection":       `{"color":"#ff9c40"}`,
+	"set_color":            `{"color":"#683ca5"}`,
+	"set_brush":            `{"size":16,"blending_mode":"multiply"}`,
+	"list_resources":       `{"kind":"preset","filter":"Pencil","details":true}`,
+	"run_extension":        `{"name":"studio.canvas_size","arguments":{}}`,
+	"list_brushes":         `{"category":"smudge"}`,
+	"preview_brush":        `{"scene":"blend","blending_mode":"screen"}`,
+	"stroke":               `{"points":[[5,5],[45,40]],"size":8,"blending_mode":"multiply"}`,
+	"fill":                 `{"x":45,"y":45,"radius":15}`,
+	"draw_shape":           `{"shape":"ellipse","x":25,"y":25,"width":55,"height":20}`,
+	"fill_polygon":         `{"points":[[0,0],[45,10],[10,35]]}`,
+	"gradient_polygon":     `{"points":[[0,0],[45,10],[10,35]],"color":"#f90","gradient_end_color":"#fe8"}`,
+	"clear":                `{"color":"#fff"}`,
+	"batch":                `{"commands":[{"action":"create_layer","params":{"name":"Ink"},"as":"ink"},{"action":"draw","params":{"layer_id":"$ink","code":"M0 0 L30 40"}}]}`,
+	"context":              `{"operation":"create","context":"ink"}`,
+	"job":                  `{"operation":"list"}`,
+}
+
+func resultGuide(tool, action string) string {
+	switch action {
+	case "list_resources", "list_brushes":
+		return "items (brushes for list_brushes), count, total and next_offset. details adds filename and native engine if available. Use engine for an exact preset engine ID, category for a name hint only. Retry with a wider filter if empty. Profiles default to RGBA/U8."
+	case "run_extension":
+		return "Standalone only. Inspect kind=extension first; all declared arguments required. Returns name and result. A failed document operation may have modified the canvas; inspect before retrying."
+	case "preview_brush":
+		return "Returns a PNG path, dimensions and native settings or ordered presets on a two-column sheet. Use full names from list_brushes if missing or ambiguous. Requires a canvas."
+	case "draw", "stroke", "batch":
+		return "Summary reports completed steps for batches; full includes per-step results. Async returns job_id; wait/result retrieve output. Errors can leave a completed prefix. Never repeat paint for preview_error; inspect with view."
+	}
+	return map[string]string{
+		"layer":     "List returns active and layers; use returned UUIDs. Refresh after merge/delete.",
+		"document":  "Creation returns dimensions, file operations report their path or document. Verify undo/redo with view.",
+		"view":      "PNG path and dimensions or RGBA color. Reuse mapping when present. Reduce region or scale if oversized.",
+		"brush":     "Settings are native values. Query get_current_brush after a preset change.",
+		"selection": "Selection changes affect later painting. Deselect to remove clipping.",
+		"job":       "List returns jobs; other operations report state and completed_count. Inspect the canvas if expired.",
+		"context":   "List returns contexts. Reset stale layer references or select an existing layer.",
+		"paint":     "Summary reports ok and any new layer ID. Check partial failures before retrying.",
+	}[tool]
+}
+
+func addHelp(server *mcp.Server) {
+	for action, schema := range kritaclient.Actions() {
+		tool := kritaclient.ToolForAction(action)
+		uri := "krita://help/" + action
+		server.AddResource(&mcp.Resource{URI: uri, Name: "krita_" + tool + ": " + action, MIMEType: "application/json"},
+			func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+				body, err := actionHelp(tool, action, schema)
+				if err != nil {
+					return nil, err
+				}
+				return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: uri, MIMEType: "application/json", Text: string(body)}}}, nil
+			})
+	}
+}
+
+func actionHelp(tool, action string, schema *kritaclient.Schema) ([]byte, error) {
+	input := *schema
+	args := map[string]any{}
+	if example := examples[action]; example != "" {
+		if err := json.Unmarshal([]byte(example), &args); err != nil {
+			return nil, err
+		}
+	}
+	switch {
+	case tool == "view":
+		input.Properties = maps.Clone(schema.Properties)
+		for _, field := range []string{"x", "y", "width", "height"} {
+			delete(input.Properties, field)
+		}
+		if action != "get_canvas" {
+			key := "region"
+			if action == "get_color_at" {
+				key = "pixel"
+			}
+			input.Properties[key] = kritaclient.InputSchema(tool).Properties[key]
+			input.Required = []string{key}
+		}
+	case tool == "draw":
+		input = *kritaclient.InputSchema(tool)
+	case tool != action:
+		args["action"] = action
+		input.Properties = maps.Clone(schema.Properties)
+		input.Properties["action"] = &kritaclient.Schema{Type: "string", Enum: []string{action}}
+		input.Required = append([]string{"action"}, schema.Required...)
+	}
+	return json.Marshal(map[string]any{"tool": "krita_" + tool, "description": descriptions[tool], "inputSchema": input, "example": args, "result": resultGuide(tool, action)})
+}

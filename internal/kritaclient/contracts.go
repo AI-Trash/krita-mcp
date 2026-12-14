@@ -1,6 +1,12 @@
 package kritaclient
 
-import "maps"
+import (
+	"iter"
+	"maps"
+	"slices"
+)
+
+//go:generate go run ./genplugin
 
 var (
 	text          = &Schema{Type: "string"}
@@ -13,9 +19,9 @@ var (
 	coordinate    = &Schema{Type: "number", Minimum: pointer(-1e9), Maximum: pointer(1e9)}
 	flag          = &Schema{Type: "boolean"}
 	blend         = enumeration("normal", "multiply", "screen", "add", "overlay")
-	pair          = &Schema{Type: "array", PrefixItems: []*Schema{coordinate, coordinate}, MinItems: 2, MaxItems: 2}
-	triple        = &Schema{Type: "array", PrefixItems: []*Schema{coordinate, coordinate, unit}, MinItems: 3, MaxItems: 3}
-	strokePoints  = &Schema{Type: "array", Items: &Schema{AnyOf: []*Schema{pair, triple}}, MinItems: 2, MaxItems: 4096}
+	pair          = &Schema{Type: "array", Items: coordinate, MinItems: 2, MaxItems: 2}
+	strokePoint   = &Schema{Type: "array", PrefixItems: []*Schema{coordinate, coordinate, unit}, MinItems: 2, MaxItems: 3}
+	strokePoints  = &Schema{Type: "array", Items: strokePoint, MinItems: 2, MaxItems: 4096}
 	polygonPoints = &Schema{Type: "array", Items: pair, MinItems: 3, MaxItems: 4096}
 	polygonFields = map[string]*Schema{
 		"points": polygonPoints, "color": nullable(color), "smooth": defaulted(flag, "true"),
@@ -29,13 +35,23 @@ func makeContracts() map[string]*Schema {
 	brush := map[string]*Schema{
 		"preset": nullable(nonempty), "size": nullable(positive), "opacity": nullable(unit),
 		"flow": nullable(unit), "rotation": {Type: "number", Minimum: pointer(-360.0), Maximum: pointer(360.0)},
-		"eraser": flag, "exact_match": flag,
+		"eraser": flag, "exact_match": flag, "blending_mode": blend,
 	}
 	preview := maps.Clone(brush)
 	preview["filename"] = defaulted(nonempty, `"brush.png"`)
 	preview["color"] = nullable(color)
 	preview["scene"] = enumeration("stroke", "blend", "smudge", "deform", "erase", "pressure")
 	preview["colors"] = &Schema{Type: "array", Items: color, MinItems: 2, MaxItems: 2}
+	preview["presets"] = &Schema{Type: "array", Items: nonblank(4096), MinItems: 2, MaxItems: 12}
+	listing := map[string]*Schema{
+		"filter": defaulted(text, `""`), "offset": {Type: "integer", Minimum: pointer(0.0)},
+		"limit":   defaulted(&Schema{Type: "integer", Minimum: pointer(1.0), Maximum: pointer(10000.0)}, "20"),
+		"details": flag, "engine": nonblank(128),
+	}
+	brushes := maps.Clone(listing)
+	brushes["category"] = enumeration("blender", "smudge", "deform", "wet", "airbrush", "pencil", "ink", "texture")
+	listing["kind"] = enumeration("preset", "brush", "gradient", "pattern", "palette", "workspace", "filter", "filter_strategy", "color_model", "color_depth", "profile", "extension")
+	listing["model"], listing["depth"] = nonempty, nonempty
 	gradient := maps.Clone(polygonFields)
 	gradient["color"] = color
 	gradient["gradient_end_color"] = color
@@ -57,7 +73,7 @@ func makeContracts() map[string]*Schema {
 		}, "operation"),
 		"draw": object(map[string]*Schema{
 			"code": nonblank(0), "trial": nonblank(0), "preset": nonempty,
-			"size": positive, "color": color, "opacity": unit, "flow": unit, "eraser": flag,
+			"size": positive, "color": color, "opacity": unit, "flow": unit, "eraser": flag, "blending_mode": blend,
 			"profile": enumeration("flat", "hair", "lash", "ink", "ribbon"),
 		}, "code"),
 		"context": object(map[string]*Schema{
@@ -72,8 +88,6 @@ func makeContracts() map[string]*Schema {
 		"set_brush": object(brush), "preview_brush": object(preview),
 		"stroke": object(map[string]*Schema{
 			"points": strokePoints, "pressure": defaulted(unit, "1.0"), "size": nullable(positive),
-			"preset": brush["preset"], "flow": brush["flow"], "rotation": brush["rotation"],
-			"eraser": flag, "exact_match": flag,
 			"color": nullable(color), "opacity": nullable(unit), "smooth": defaulted(flag, "true"),
 			"curve": nullable(enumeration("linear", "bezier")), "taper_start": defaulted(unit, "0.0"),
 			"taper_end": defaulted(unit, "0.0"), "preserve_alpha": defaulted(flag, "false"),
@@ -108,14 +122,13 @@ func makeContracts() map[string]*Schema {
 		}),
 		"undo": object(nil), "redo": object(nil), "list_layers": object(map[string]*Schema{"bounds": flag}),
 		"deselect": object(nil), "get_current_brush": object(nil),
-		"clear":        object(map[string]*Schema{"color": defaulted(color, `"#1a1a2e"`)}),
-		"save":         object(map[string]*Schema{"path": nonempty}, "path"),
-		"open_file":    object(map[string]*Schema{"path": nonempty}, "path"),
-		"get_color_at": object(map[string]*Schema{"x": integer, "y": integer}, "x", "y"),
-		"list_brushes": object(map[string]*Schema{
-			"category": enumeration("blender", "smudge", "deform", "wet", "airbrush", "pencil", "ink", "texture"),
-			"filter":   defaulted(text, `""`), "limit": defaulted(&Schema{Type: "integer", Minimum: pointer(1.0), Maximum: pointer(10000.0)}, "20"),
-		}),
+		"clear":            object(map[string]*Schema{"color": defaulted(color, `"#1a1a2e"`)}),
+		"save":             object(map[string]*Schema{"path": nonempty}, "path"),
+		"open_file":        object(map[string]*Schema{"path": nonempty}, "path"),
+		"get_color_at":     object(map[string]*Schema{"x": integer, "y": integer}, "x", "y"),
+		"list_brushes":     object(brushes),
+		"list_resources":   object(listing, "kind"),
+		"run_extension":    object(map[string]*Schema{"name": nonblank(128), "arguments": {Type: "object"}}, "name"),
 		"fill_polygon":     object(polygonFields, "points"),
 		"gradient_polygon": object(gradient, "points", "color", "gradient_end_color"),
 		"transform_layer": object(map[string]*Schema{
@@ -159,7 +172,8 @@ func makeContracts() map[string]*Schema {
 			"action": nonempty, "params": {Type: "object"}, "as": matching(`^[A-Za-z_][A-Za-z0-9_]*$`),
 		}, "action", "params")}}, "commands"),
 	}
-	feedback := &Schema{AnyOf: []*Schema{enumeration("auto", "canvas", "layer"), flag, feedbackRegion}}
+	maps.Copy(schemas["stroke"].Properties, brush)
+	feedback := &Schema{AnyOf: []*Schema{enumeration("auto", "detail", "canvas", "layer"), flag, feedbackRegion}}
 	combine := enumeration("replace", "add", "subtract", "intersect", "xor")
 	for _, action := range []string{"select_rect", "select_ellipse", "select_polygon", "select_by_alpha"} {
 		schemas[action].Properties["combine"] = combine
@@ -203,11 +217,29 @@ func makeContracts() map[string]*Schema {
 // Put the broadest variant first (e.g. stroke also accepts pressure points).
 // Dispatch validates against the chosen action, including its required fields.
 var groups = map[string][]string{
+	"catalog":   {"list_resources", "run_extension"},
 	"document":  {"new_canvas", "open_file", "save", "undo", "redo"},
 	"layer":     {"list_layers", "set_layer_properties", "create_layer", "create_group", "set_active_layer", "move_layer", "duplicate_layer", "transform_layer", "merge_down", "ungroup", "delete_layer"},
 	"selection": {"select_rect", "select_ellipse", "select_polygon", "select_by_alpha", "modify_selection", "fill_selection", "deselect"},
 	"brush":     {"preview_brush", "set_color", "set_brush", "get_current_brush", "list_brushes"},
 	"paint":     {"stroke", "fill", "draw_shape", "fill_polygon", "gradient_polygon", "clear"},
+}
+
+// Actions yields read-only wire schemas shared by the plugin generator and MCP help.
+func Actions() iter.Seq2[string, *Schema] { return maps.All(actionSchemas) }
+
+// ToolForAction returns the public route for a validated internal action.
+func ToolForAction(action string) string {
+	for tool, actions := range groups {
+		if slices.Contains(actions, action) {
+			return tool
+		}
+	}
+	switch action {
+	case "get_canvas", "get_canvas_region", "get_color_at":
+		return "view"
+	}
+	return action
 }
 
 var healthSchema = object(map[string]*Schema{"context": contextName})

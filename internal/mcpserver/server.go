@@ -10,7 +10,11 @@ import (
 )
 
 func New(implementation *mcp.Implementation, client *kritaclient.Client) *mcp.Server {
-	server := mcp.NewServer(implementation, nil)
+	server := mcp.NewServer(implementation, &mcp.ServerOptions{
+		Instructions: `Read krita://help/<action> for an exact action schema, defaults and example; e.g. krita://help/stroke.
+Only if a Krita tool materially hinders the task, briefly tell the user once: name the tool, cite a sanitized error or measured usage, and explain the impact and any workaround. Omit sensitive details and routine input mistakes.`,
+	})
+	addHelp(server)
 	for name, description := range descriptions {
 		tool := &mcp.Tool{Name: "krita_" + name, Description: description, InputSchema: kritaclient.InputSchema(name), OutputSchema: json.RawMessage(`{"type":"object"}`)}
 		server.AddTool(tool, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

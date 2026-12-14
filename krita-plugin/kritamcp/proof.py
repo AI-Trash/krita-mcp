@@ -289,6 +289,24 @@ def _canvas(document, params, directory, reference, result):
     return _sheet(layout, tiles(), mirror)
 
 
+def brush_sheet(path, names, samples):
+    """Stream native swatches into the same labelled proof format as layer sheets."""
+    rect = QRect(0, 0, 512, 160)
+    def tiles():
+        for name, node in zip(names, samples):
+            yield _projection(node, rect), rect, 512, 160, name
+
+    image = _sheet(_layout(len(names), 2, 512, 160, True), tiles(), False)
+    image.setColorSpace(QColorSpace(QColorSpace.SRgb))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".proof-", dir=path.parent) as temporary:
+        staged = Path(temporary) / "brushes.png"
+        if not image.save(str(staged), "PNG"):
+            raise PreviewError("Could not save brush sheet")
+        os.replace(staged, path)
+    return {"path": str(path), "width": image.width(), "height": image.height(), "presets": names}
+
+
 def render(document, params, output_dir):
     """Render a proof to a private staging directory before publishing the PNG."""
     validate("get_canvas", params)

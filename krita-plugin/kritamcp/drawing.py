@@ -4,13 +4,13 @@ from __future__ import annotations
 from itertools import accumulate, pairwise
 import re
 
+from .contract_gen import BLENDS, DRAW_OPTIONS
 from .rendering import flatten_bezier
 
 _MAX_PATHS = 1024
 _MAX_POINTS = 65536
 _PROFILES = {"flat": (0, 0), "hair": (.35, .65), "lash": (0, 1),
              "ink": (.1, .2), "ribbon": (.35, .35)}
-_OPTIONS = {"preset", "color", "size", "opacity", "flow", "eraser", "layer_id", "profile"}
 _POINT_LIMIT = 4096
 _Point = tuple[float, float]
 _Path = tuple[str, list[_Point]]
@@ -110,8 +110,10 @@ def _outline(points: list[_Point], size: float, profile: str) -> list[_Point]:
 
 
 def _validate(style: dict) -> None:
-    if set(style) - _OPTIONS:
+    if set(style) - DRAW_OPTIONS:
         raise ValueError("unknown drawing option")
+    if "blending_mode" in style and style["blending_mode"] not in BLENDS:
+        raise ValueError("unsupported brush blending_mode")
     for key in ("preset", "layer_id", "color", "profile"):
         if key in style:
             value = style[key]
@@ -142,6 +144,8 @@ def _paint(words: list[str], paths: dict[str, _Path], style: dict) -> tuple[str,
         params["curve"] = curve
         return "stroke", params, points
 
+    if "blending_mode" in style:
+        raise ValueError(f"{mode} is a polygon fill; blending_mode requires a brush stroke")
     if style.get("eraser") or style.get("opacity", 1) != 1 or style.get("flow", 1) != 1:
         raise ValueError(f"{mode} does not support erasing or brush opacity/flow; use an alpha color")
     if curve == "bezier":

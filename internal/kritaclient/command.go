@@ -105,7 +105,22 @@ func parseAction(action string, fields Object) (Command, error) {
 			return Command{}, invalid("preview", "invalid dimensions")
 		}
 	}
+	if fields["blending_mode"] != nil && (string(fields["eraser"]) == "true" || string(fields["scene"]) == `"erase"`) {
+		return Command{}, invalid("blending_mode", "cannot be combined with erasing")
+	}
 	switch action {
+	case "preview_brush":
+		if fields["presets"] != nil && fields["preset"] != nil {
+			return Command{}, invalid("presets", "use preset or presets, not both")
+		}
+	case "list_resources":
+		kind := string(fields["kind"])
+		if fields["engine"] != nil && kind != `"preset"` {
+			return Command{}, invalid("engine", "only for preset resources")
+		}
+		if fields["model"] != nil && kind != `"color_depth"` && kind != `"profile"` || fields["depth"] != nil && kind != `"profile"` {
+			return Command{}, invalid("kind", "model is for color_depth/profile; depth is for profile")
+		}
 	case "job":
 		op := string(fields["operation"])
 		if op != `"wait"` && fields["timeout_ms"] != nil {
@@ -201,7 +216,7 @@ func parseAction(action string, fields Object) (Command, error) {
 		}
 		aliases := make(map[string]bool)
 		for index, entry := range entries {
-			if _, known := actionSchemas[entry.Action]; !known || entry.Action == "batch" || entry.Action == "context" || entry.Action == "job" {
+			if _, known := actionSchemas[entry.Action]; !known || entry.Action == "batch" || entry.Action == "context" || entry.Action == "job" || entry.Action == "run_extension" {
 				return Command{}, invalid("commands", fmt.Sprintf("Invalid batch action at index %d: %s", index, entry.Action))
 			}
 			values, err := decodeFields(entry.Params)

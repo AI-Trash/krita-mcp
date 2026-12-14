@@ -45,6 +45,8 @@ var toolCases = map[string]struct {
 	"save":                 {"document", json.RawMessage(`{"action":"save","path":"/tmp/art.kra"}`)},
 	"get_color_at":         {"view", json.RawMessage(`{"pixel":[20,30]}`)},
 	"list_brushes":         {"brush", json.RawMessage(`{"action":"list_brushes","category":"ink"}`)},
+	"list_resources":       {"catalog", json.RawMessage(`{"action":"list_resources","kind":"palette","limit":3}`)},
+	"run_extension":        {"catalog", json.RawMessage(`{"action":"run_extension","name":"studio.canvas_size","arguments":{}}`)},
 	"open_file":            {"document", json.RawMessage(`{"action":"open_file","path":"/tmp/art.kra"}`)},
 	"fill_polygon":         {"paint", json.RawMessage(`{"action":"fill_polygon","points":[[0,0],[20,0],[0,20]]}`)},
 	"gradient_polygon":     {"paint", json.RawMessage(`{"action":"gradient_polygon","points":[[0,0],[20,0],[0,20]],"color":"#000000","gradient_end_color":"#ffffff","gradient_type":"radial"}`)},

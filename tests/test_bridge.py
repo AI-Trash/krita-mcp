@@ -163,12 +163,13 @@ class Steps:
 
 
 def drawing(raw):
-    def child(action):
-        return SimpleNamespace(action=SimpleNamespace(value=action))
-
-    if raw["action"] == "stroke":
-        return child("stroke")
-    return SimpleNamespace(is_batch=True, children=[child("create_layer"), child("stroke"), child("fill_polygon")])
+    def plan(request):
+        params = request["params"]
+        stroke = request["action"] == "stroke"
+        return {"action": request["action"], "context": params.get("context", "default"),
+                "command_count": len(params.get("commands", [None])),
+                "step_count": 1 if stroke else 3, "path_count": 1 if stroke else 2}
+    return SimpleNamespace(plan=plan, is_batch=raw["action"] != "stroke")
 
 
 class HttpTests(unittest.TestCase):
@@ -180,7 +181,8 @@ class HttpTests(unittest.TestCase):
                 raise bridge.CommandError("Invalid action/params")
             return raw
 
-        self.server = bridge.BridgeServer(0, self.queue, prepare, {"commands": ["undo"]})
+        self.server = bridge.BridgeServer(0, self.queue, prepare, {"commands": ["undo"]},
+                                          job_actions={"stroke", "batch", "draw"})
         self.thread = Thread(target=self.server.serve_forever, kwargs={"poll_interval": .01}, daemon=True)
         self.thread.start()
         self.addCleanup(self.shutdown)

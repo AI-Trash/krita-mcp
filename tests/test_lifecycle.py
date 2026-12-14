@@ -13,7 +13,6 @@ def probe(mode):
     import importlib.util
     import socket
     import sys
-    from enum import Enum
     from types import ModuleType, SimpleNamespace
     from unittest.mock import patch
 
@@ -30,15 +29,12 @@ def probe(mode):
     sys.modules["krita"] = fake_krita
     package_name = "lifecycle_plugin_test"
     fake_commands = ModuleType(package_name + ".commands")
-    fake_commands.Action = Enum("Action", {"UNDO": "undo"})
     fake_commands.CommandExecutor = lambda *args: SimpleNamespace(begin=lambda *args: {"status": "ok"})
-    fake_commands.prepare = lambda command: command
     if mode in ("batch_yield", "batch_quit"):
-        from test_commands import AppDouble, commands
+        from test_commands import AppDouble, commands, compiler
         adapter = AppDouble()
-        fake_commands.Action = commands.Action
+        sys.modules[package_name + ".compiler"] = compiler
         fake_commands.CommandExecutor = lambda app, output: commands.CommandExecutor(adapter, output)
-        fake_commands.prepare = commands.prepare
     sys.modules[fake_commands.__name__] = fake_commands
     source = Path(__file__).resolve().parents[1] / "krita-plugin" / "kritamcp" / "__init__.py"
     spec = importlib.util.spec_from_file_location(package_name, source, submodule_search_locations=[str(source.parent)])
@@ -50,9 +46,9 @@ def probe(mode):
     extension = fake_app.extensions[0]
     if mode in ("batch_yield", "batch_quit"):
         colors = ("red", "green", "blue")
-        request = extension.queue.submit(commands.prepare({"action": "batch", "params": {
+        request = extension.queue.submit(compiler.prepare({"action": "batch", "params": {
             "commands": [{"action": "set_color", "params": {"color": color}} for color in colors]}}))
-        pending = extension.queue.submit(commands.prepare({"action": "set_color", "params": {"color": "yellow"}}))
+        pending = extension.queue.submit(compiler.prepare({"action": "set_color", "params": {"color": "yellow"}}))
         native_color = adapter.view.setForeGroundColor
         def set_color(color):
             native_color(color)
@@ -89,7 +85,7 @@ def probe(mode):
         extension.createActions(None)
         server = extension.server_thread.server
     elif mode == "never_started":
-        server = plugin.BridgeServer(0, extension.queue, lambda command: command, {})
+        server = plugin.BridgeServer(0, extension.queue, lambda command: command, {}, job_actions=plugin.JOB_ACTIONS)
         extension.server_thread = plugin.ServerThread(server)
     # Queue shutdown before the wakeup so the request is still pending.
     QTimer.singleShot(0, extension.cleanup)

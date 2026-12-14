@@ -56,17 +56,6 @@ def _result_bytes(value: Json) -> int:
     return size
 
 
-def _plan(action, params, command) -> Result:
-    steps, paths = 1, int(action in ("draw", "stroke"))
-    if getattr(command, "is_batch", False):
-        steps = len(command.children)
-        paths = sum(child.action.value in ("stroke", "fill_polygon", "gradient_polygon")
-                    for child in command.children)
-    return {"action": action, "context": params.get("context", "default"),
-            "command_count": len(params["commands"]) if action == "batch" else 1,
-            "step_count": steps, "path_count": paths}
-
-
 class State(Enum):
     QUEUED = 1
     RUNNING = 2
@@ -332,7 +321,8 @@ class BridgeServer(ThreadingMixIn, HTTPServer):
     request_queue_size = MAX_PENDING
     allow_reuse_address = True
 
-    def __init__(self, port: int, queue: CommandQueue, prepare: Callable, info: Result):
+    def __init__(self, port: int, queue: CommandQueue, prepare: Callable, info: Result, *, job_actions):
+        self.job_actions = job_actions
         self.queue = queue
         self.prepare = prepare
         self.info = info
@@ -398,14 +388,14 @@ class BridgeServer(ThreadingMixIn, HTTPServer):
         params = raw.get("params", {})
         if action == "job":
             return self._job(params)
-        if action == "batch" and isinstance(params.get("commands"), list):
+        if isinstance(params.get("commands"), list):
             for child in params["commands"]:
                 if isinstance(child, dict) and (not _CONTROLS.isdisjoint(child) or (
                         isinstance(child.get("params"), dict) and not _CONTROLS.isdisjoint(child["params"]))):
                     raise CommandError("Job controls are only allowed on the outer command")
         if not _CONTROLS.isdisjoint(params):
-            if action not in ("draw", "batch", "stroke"):
-                raise CommandError("Job controls require draw, batch or stroke")
+            if not isinstance(action, str) or action not in self.job_actions:
+                raise CommandError("Job controls are not supported for this action")
             params = params.copy()
             raw = {"action": action, "params": params}
         asynchronous = params.pop("async", False)
@@ -418,7 +408,7 @@ class BridgeServer(ThreadingMixIn, HTTPServer):
                 raise CommandError("request_id must be a string of 1..128 characters")
             del params["request_id"]
         if dry:
-            return {"ok": True, "dry_run": True, **_plan(action, params, self.prepare(raw))}
+            return {"ok": True, "dry_run": True, **self.prepare(raw).plan(raw)}
         if not asynchronous and not request_id:
             command = self.prepare(raw)
             with self._waiting():
@@ -442,7 +432,7 @@ class BridgeServer(ThreadingMixIn, HTTPServer):
             if previous:
                 return previous
         command = self.prepare(raw)
-        plan = _plan(raw["action"], raw["params"], command)
+        plan = command.plan(raw)
         if request_id:
             plan["request_id"] = request_id
         return self.queue.submit(command, plan=plan, digest=digest)

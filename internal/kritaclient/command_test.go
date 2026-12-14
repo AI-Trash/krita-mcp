@@ -165,6 +165,33 @@ func TestContextNames(t *testing.T) {
 	}
 }
 
+func TestBrushBlendConflicts(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"set_brush", `{"blending_mode":"unknown"}`},
+		{"stroke", `{"points":[[1,2],[4,5]],"eraser":true,"blending_mode":"multiply"}`},
+		{"preview_brush", `{"scene":"erase","blending_mode":"screen"}`},
+	} {
+		if _, err := Parse(pair[0], json.RawMessage(pair[1])); err == nil {
+			t.Errorf("accepted %s", pair[1])
+		}
+	}
+}
+
+func TestCatalogLimits(t *testing.T) {
+	for _, tc := range [][2]string{
+		{"list_resources", `{"kind":"unregistered"}`},
+		{"list_resources", `{"kind":"filter","model":"RGBA"}`},
+		{"list_brushes", `{"offset":-1}`},
+		{"preview_brush", `{"preset":"A","presets":["B","C"]}`},
+		{"preview_brush", `{"presets":["B"]}`},
+		{"batch", `{"commands":[{"action":"run_extension","params":{"name":"abc.def"}}]}`},
+	} {
+		if _, err := Parse(tc[0], json.RawMessage(tc[1])); err == nil {
+			t.Errorf("accepted %s", tc[1])
+		}
+	}
+}
+
 func TestInvalidStudioParameters(t *testing.T) {
 	for _, tc := range []struct{ action, params string }{
 		{"draw", `{}`}, {"draw", `{"code":" \n "}`}, {"draw", `{"code":3}`},

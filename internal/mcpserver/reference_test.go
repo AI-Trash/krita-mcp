@@ -58,6 +58,49 @@ func TestDiscoveryCoversPublicRoutes(t *testing.T) {
 	}
 }
 
+func TestActionHelpExamplesAndSchemas(t *testing.T) {
+	plugin := newPlugin(t)
+	session := connectMemory(t, plugin)
+	for action, tc := range toolCases {
+		if action == "health" {
+			continue
+		}
+		res, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: "krita://help/" + action})
+		if err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+		var help struct {
+			Tool        string
+			Example     json.RawMessage
+			InputSchema struct {
+				Properties map[string]json.RawMessage
+				Required   []string
+			}
+		}
+		if err := json.Unmarshal([]byte(res.Contents[0].Text), &help); err != nil {
+			t.Fatal(err)
+		}
+		if help.Tool != "krita_"+tc.tool {
+			t.Fatalf("%s: %s", action, help.Tool)
+		}
+		if action == "stroke" && (help.InputSchema.Properties["blending_mode"] == nil || help.InputSchema.Properties["radius"] != nil) {
+			t.Fatal("stroke help must show brush modes, not sibling fields")
+		}
+		if action == "get_canvas_region" && (!slices.Contains(help.InputSchema.Required, "region") || help.InputSchema.Properties["x"] != nil) {
+			t.Fatal("region help advertised internal coordinates")
+		}
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: help.Tool, Arguments: help.Example})
+		if err != nil || result.IsError {
+			t.Fatalf("example for %s: %+v %v", action, result, err)
+		}
+		requests := plugin.received()
+		var body struct{ Action string }
+		if err := json.Unmarshal(requests[len(requests)-1].Body, &body); err != nil || body.Action != action {
+			t.Fatalf("%s routed to %s: %v", action, body.Action, err)
+		}
+	}
+}
+
 func TestToolWireParameters(t *testing.T) {
 	plugin := newPlugin(t)
 	session := connectMemory(t, plugin)

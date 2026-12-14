@@ -12,7 +12,7 @@ MCP client -> krita-mcp (Go stdio binary) -> loopback HTTP -> Krita Python plugi
 ```
 
 - `cmd/krita-mcp/`: standalone Go entrypoint (`krita-mcp` for stdio MCP, `krita-mcp --version` for build info).
-- `internal/mcpserver/`: 11 MCP tools with structured results and inline PNGs.
+- `internal/mcpserver/`: 12 MCP tools with structured results and inline PNGs.
 - `internal/kritaclient/`: strict Go command/batch validation and single-attempt loopback `net/http` transport.
 - `krita-plugin/kritamcp/`: HTTP handoff and native painting on Krita's GUI thread,
   geometry preparation, generated polygon layers and selection masking, and preview export.
@@ -125,6 +125,11 @@ errors, inspect the completed prefix before deciding whether more painting is sa
 Grouped tools take a flat `action` and only that action's fields. Batch entries instead
 use `{action, params, as?}` with the same action names.
 
+For an action's input schema, defaults and example, read the MCP resource
+`krita://help/<action>`, e.g. `krita://help/stroke` or `krita://help/transform_layer`.
+View topics are `get_canvas`, `get_canvas_region` and `get_color_at`. Help is local
+and requires no open canvas.
+
 | Tool | Actions or direct arguments |
 |---|---|
 | `krita_health` | Plugin health and version, not a document check |
@@ -134,6 +139,7 @@ use `{action, params, as?}` with the same action names.
 | `krita_paint` | `stroke` (points or paths), `fill` (circle), `draw_shape`, `fill_polygon`, `gradient_polygon`, `clear` |
 | `krita_layer` | `list_layers`, `create_layer`, `create_group`, `set_active_layer`, `set_layer_properties`, `move_layer`, `duplicate_layer`, `transform_layer`, `merge_down`, `ungroup`, `delete_layer` |
 | `krita_selection` | `select_rect`, `select_ellipse`, `select_polygon`, `select_by_alpha`, `modify_selection`, `fill_selection`, `deselect` |
+| `krita_catalog` | `list_resources` discovers loaded assets, filter IDs, color capabilities and registered extensions; `run_extension` invokes an explicitly registered operation |
 | `krita_brush` | `list_brushes`, `get_current_brush`, `set_brush`, `set_color`, `preview_brush` |
 | `krita_context` | Manage per-document [painting contexts](#painting-contexts) with `operation` |
 | `krita_batch` | Sequential, non-atomic `commands`, including `draw`; no nested batches, job or context management |
@@ -158,7 +164,7 @@ local paths and save to a fresh `.kra` to keep layers. Save an image extension f
   mix `L x y`, `Q cx cy x y` and `C ax ay bx by x y`. Extra pairs are straight lines.
 - `ink #RRGGBB size [opacity]`, `brush preset name` and `profile flat|hair|lash|ink|ribbon`
   last for the rest of this call or until changed. Top-level defaults: `preset`,
-  `color`, `size`, `opacity`, `flow`, `eraser`, `profile` and `layer_id`.
+  `color`, `size`, `opacity`, `flow`, `eraser`, `blending_mode`, `profile` and `layer_id`.
 - Ordinary paths use the native brush. Non-flat profiles use segmented pressure;
   `taper M...` makes a variable-width filled outline in one native call (requires size,
   defaults to hair). `fill M...` closes and fills a contour. Both fills use color and
@@ -236,7 +242,7 @@ copying the default brush settings, foreground color and active layer but
 starting with no selection.
 
 - **Isolated by name:** active layer, brush preset, size, opacity, flow, rotation,
-  eraser, foreground color, selection mask and coordinate defaults. Named calls
+  eraser, brush blending mode, foreground color, selection mask and coordinate defaults. Named calls
   do not leave their painting settings in the interactive GUI. Callers using the
   same name share those settings.
 - **Shared by everyone:** the active document, pixels, layer tree and layer
@@ -277,7 +283,7 @@ only on the outer call; neither a child `context` parameter nor an action named
 
 `create`, `get`, `update`, `clone` and `reset` return a flat object with
 `context`, `layer_id`, `preset`, `size`, `color`, `opacity`, `flow`, `rotation`,
-`eraser`, `selection` (null or bounds), `coordinate_space` and `scale_brush_size`.
+`eraser`, `blending_mode`, `selection` (null or bounds), `coordinate_space` and `scale_brush_size`.
 The coordinate defaults apply on tools that support them. Use two positive
 numbers `[width,height]` and a boolean; explicit call options, including `false`,
 override stored defaults without changing them.
@@ -289,6 +295,44 @@ or `krita_context` with `operation:"update"` and `layer_id`. Use `reset` instead
 if you want to discard that context's painting settings.
 
 ## Native editing
+
+Use `krita_catalog` with `{"action":"list_resources","kind":"preset","filter":"Pencil","limit":8,"details":true}`.
+Built-in and installed bundle presets share the same live catalog. Follow `next_offset`
+as `offset` until null. Details include the filename and the native preset engine when
+available. Use `engine:"colorsmudge"` to select presets by native engine before pagination.
+Category filters in `list_brushes` are name hints, not engine detection.
+
+Compare candidates on a temporary document with `krita_brush`
+`{"action":"preview_brush","presets":["b) Basic-1","b) Basic-5 Size"],"size":24}`.
+Supply 2 to 12 distinct exact names from the list. Read the sheet left to right, then down.
+Pass a chosen name to `set_brush`, `stroke` or `draw`. Use `preview:"detail"` for one
+automatically framed image up to 512 pixels without an overview, or false for text only.
+
+Other catalog kinds are read-only inventories: `brush` (tips), `gradient`, `pattern`,
+`palette`, `workspace`, `filter`, `filter_strategy`, `color_model`, `color_depth` and
+`profile`. Specify `model` for depths or `model` and `depth` for profiles (defaults RGBA/U8).
+Listing a resource does not execute a filter or change your active painting resources.
+
+Trusted installed Python plugins can opt in on the GUI thread:
+
+```python
+from krita import Krita
+from kritamcp.extensions import register, unregister
+
+def canvas_size():
+    doc = Krita.instance().activeDocument()
+    return [doc.width(), doc.height()] if doc else None
+
+register("studio.canvas_size", canvas_size, description="Active dimensions or null",
+         parameters={}, effects="read")
+# On plugin unload: unregister("studio.canvas_size")
+```
+
+Query `kind:"extension"` to inspect descriptions, effects (read or document) and required
+scalar parameters (string, integer, number or boolean). Invoke standalone in the live
+context with `{"action":"run_extension","name":"studio.canvas_size","arguments":{}}`.
+Handlers return JSON, must not open dialogs or block, and are not sandboxed. Effects
+are declarations, not permission enforcement. Unregistered menu actions are unavailable.
 
 - `krita_brush` (`action:"list_brushes"`) accepts category blender, smudge, deform, wet, pencil, ink, texture or airbrush.
   Matches are name hints, not engine metadata. Preview scenes: stroke, pressure (constant vs ramp),
@@ -344,8 +388,14 @@ the failing step. Never retry a mutation just because feedback was interrupted.
 
 Brush options also apply temporarily to `krita_paint` (`action:"stroke"`). Size accepts fractional pixels;
 flow and opacity are 0..1, rotation is in degrees (-360..360), eraser is boolean.
-Use `exact_match=true` for case-sensitive preset names instead of partial matching.
+Full names win. Partial matches must be unique; use `exact_match=true` to disable partial matching.
 The current brush query reports native values (Krita may round or normalize them).
+`blending_mode` sets the native brush composite mode (normal, multiply, screen,
+add or overlay), independent of layer blending. Use `set_brush` to persist it, or
+pass it to `preview_brush`, `stroke` or brush paths in `krita_draw` for a temporary
+override. Setting a mode turns erasing off; do not combine it with `eraser:true`,
+the erase preview scene or geometric `fill`/`taper` statements. For wet mixing,
+choose a smudge preset; changing the composite mode does not switch brush engines.
 Preview requires an active document and returns a 512×160 PNG; it briefly switches
 views. Use distinct PNG basenames for multiple previews.
 

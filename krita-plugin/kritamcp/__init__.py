@@ -6,7 +6,9 @@ from PyQt5.QtCore import QThread, Qt, pyqtSignal
 from PyQt5.QtWidgets import QApplication
 
 from .bridge import BridgeServer, CommandQueue
-from .commands import Action, CommandExecutor, prepare
+from .commands import CommandExecutor
+from .compiler import Action, prepare
+from .contract_gen import JOB_ACTIONS
 
 SERVER_PORT = int(os.environ.get("KRITA_MCP_PORT", "5678"))
 if not 1 <= SERVER_PORT <= 65535:
@@ -59,7 +61,8 @@ class KritaMCPExtension(Extension):
         if self.server_thread is None:
             os.makedirs(CANVAS_OUTPUT_DIR, exist_ok=True)
             server = BridgeServer(SERVER_PORT, self.queue, prepare,
-                                  {"canvas_dir": CANVAS_OUTPUT_DIR, "commands": [action.value for action in Action] + ["job"]})
+                                   {"canvas_dir": CANVAS_OUTPUT_DIR, "commands": [action.value for action in Action] + ["job"]},
+                                   job_actions=JOB_ACTIONS)
             self.server_thread = ServerThread(server)
             self.server_thread.start()
 

@@ -12,9 +12,11 @@ from typing import TYPE_CHECKING
 from PyQt5.QtGui import QColor
 
 from .bridge import CommandError, Result
+from .brush_state import BrushState
+from .compiler import PAINT, Action, number, text
 
 if TYPE_CHECKING:
-    from krita import ManagedColor, Resource, Selection
+    from krita import Selection
 
 
 _DEFAULT = "default"
@@ -68,38 +70,8 @@ def _set_mask(document, mask):
 
 
 @dataclass(frozen=True, slots=True)
-class _Brush:
-    preset: Resource | None
-    color: ManagedColor
-    size: float
-    opacity: float
-    flow: float
-    rotation: float
-    eraser: bool
-
-    @classmethod
-    def capture(cls, view):
-        return cls(view.currentBrushPreset(), view.foregroundColor(), view.brushSize(),
-                   view.paintingOpacity(), view.paintingFlow(), view.brushRotation(), view.eraserMode())
-
-    def apply(self, view, restore=None):
-        # Switching preset or eraser mode can itself change the other values.
-        if self.preset is not None and view.currentBrushPreset() != self.preset:
-            view.setCurrentBrushPreset(self.preset)
-            if restore is not None:
-                # Some presets remember edits even after switching back.
-                restore.callback(_Brush.capture(view).apply, view)
-        view.setEraserMode(self.eraser)
-        view.setBrushSize(self.size)
-        view.setPaintingOpacity(self.opacity)
-        view.setPaintingFlow(self.flow)
-        view.setBrushRotation(self.rotation)
-        view.setForeGroundColor(self.color)
-
-
-@dataclass(frozen=True, slots=True)
 class _State:
-    brush: _Brush
+    brush: BrushState
     layer_id: str | None = None
     selection: Selection | None = None
     space: tuple | None = None
@@ -110,10 +82,8 @@ class _State:
         brush = self.brush
         color = brush.color.colorForCanvas(None)
         return {"status": "ok", "context": name, "layer_id": self.layer_id,
-                "preset": brush.preset.name() if brush.preset else None, "size": brush.size,
+                **brush.describe(),
                 "color": color.name(QColor.HexArgb if color.alpha() != 255 else QColor.HexRgb),
-                "opacity": brush.opacity, "flow": brush.flow, "rotation": brush.rotation,
-                "eraser": brush.eraser,
                 "selection": None if mask is None else [mask.x(), mask.y(), mask.width(), mask.height()],
                 "coordinate_space": list(self.space) if self.space else None,
                 "scale_brush_size": self.sizes}
@@ -135,7 +105,7 @@ class ContextManager:
             view = _active_view(self.executor.app)
             if view is None:
                 raise CommandError("No active view")
-            self._documents[key] = {_DEFAULT: _State(_Brush.capture(view))}
+            self._documents[key] = {_DEFAULT: _State(BrushState.capture(view))}
         return self._documents[key]
 
     @staticmethod
@@ -194,11 +164,10 @@ class ContextManager:
                 raise CommandError("Could not activate context layer")
 
     def _live(self, document, default):
-        return replace(default, brush=_Brush.capture(self.executor.view()),
+        return replace(default, brush=BrushState.capture(self.executor.view()),
                        layer_id=_active(document), selection=document.selection())
 
     def manage(self, params) -> Result:
-        from .commands import number, text
         op = params.get("operation")
         if op not in ("create", "list", "get", "update", "clone", "reset", "delete"):
             raise CommandError("Invalid context operation")
@@ -273,7 +242,6 @@ class ContextManager:
             yield
             return
 
-        from .commands import PAINT, Action
         document = self.executor.document()
         states = self._ensure(document, name)
         state = states[name]
@@ -296,7 +264,7 @@ class ContextManager:
         # setSelection can add native undo entries. Do not switch masks for
         # brush edits, tree queries or other commands that never use them.
         switch_mask = action in _SELECTION_ACTIONS or Action(action) in PAINT or action == "transform_layer"
-        gui_brush = _Brush.capture(view)
+        gui_brush = BrushState.capture(view)
         gui_mask = document.selection() if switch_mask else None
         with ExitStack() as restore:
             restore.callback(gui_brush.apply, view)
@@ -319,7 +287,7 @@ class ContextManager:
             if current != target and action not in _LAYER_ACTIONS:
                 raise CommandError("Context layer changed unexpectedly during dispatch")
             if action in ("set_color", "set_brush"):
-                state = replace(state, brush=_Brush.capture(view))
+                state = replace(state, brush=BrushState.capture(view))
             if action in _SELECTION_ACTIONS:
                 state = replace(state, selection=_copy_mask(document.selection()))
             if current != state.layer_id:

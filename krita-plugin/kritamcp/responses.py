@@ -1,7 +1,8 @@
 """Compact HTTP results without losing queries, warnings or partial failure information."""
 from __future__ import annotations
 
-from .commands import Action, PAINT, UNDO_STEPS_NOTE
+from .commands import UNDO_STEPS_NOTE
+from .compiler import Action, PAINT
 
 
 def compact_layers(result):

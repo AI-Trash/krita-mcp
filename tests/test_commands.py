@@ -115,6 +115,8 @@ original_krita = sys.modules.get("krita")
 sys.modules["krita"] = krita_double
 importlib.import_module(PACKAGE + ".studio")
 try:
+    compiler = importlib.import_module(PACKAGE + ".compiler")
+    jobs = importlib.import_module(PACKAGE + ".contract_gen").JOB_ACTIONS
     commands = importlib.import_module(PACKAGE + ".commands")
 finally:
     if original_krita is None:
@@ -131,7 +133,15 @@ class ViewDouble:
         self.size = 12
         self.opacity = .6
         self.flow, self.rotation, self.eraser = 1, 0, False
+        self.mode = "normal"
         self.preset = SimpleNamespace(name=lambda: "Basic")
+
+    def currentBlendingMode(self):
+        return self.mode
+
+    def setCurrentBlendingMode(self, value):
+        self.mode = value
+        self.eraser = False
 
     def foregroundColor(self):
         snapshot = ManagedColorDouble("RGBA", "U8", STANDARD_SRGB)
@@ -140,6 +150,7 @@ class ViewDouble:
         return snapshot
 
     def setForeGroundColor(self, color):
+        self.eraser = False
         self.foreground = QColor(color.colorForCanvas(None)) if hasattr(color, "colorForCanvas") else QColor(color)
 
     def brushSize(self):
@@ -520,7 +531,7 @@ class CommandTests(unittest.TestCase):
 
     def test_draw_maps_preview_back_to_original_pixels_and_keeps_trial_separate(self):
         from PyQt5.QtGui import QImage
-        command = commands.prepare({"action": "draw", "params": {
+        command = compiler.prepare({"action": "draw", "params": {
             "code": "ink #205060 1; M10 10 Q12 4 15 10; fill M10 10 15 10 15 11",
             "trial": "Arc", "coordinate_space": [80, 50]}})
         with patch.object(self.document, "thumbnail", return_value=QImage(16, 10, QImage.Format_ARGB32), create=True):
@@ -535,7 +546,7 @@ class CommandTests(unittest.TestCase):
         self.assertGreaterEqual(x + w, 30)
         self.assertLess(w, self.document.width())
         a, b = result["preview_size"]
-        detail = commands.prepare({"action": "draw", "params": {
+        detail = compiler.prepare({"action": "draw", "params": {
             "code": f"M0 0 L{a} {b}", **result["mapping"]}})
         self.assertEqual(detail.children[0].params["points"][-1][:2], (x + w, y + h))
 
@@ -570,7 +581,7 @@ class CommandTests(unittest.TestCase):
             self.assertNotIn("mapping", reflected)
     def test_multi_path_expands_before_queue_and_maps_pressure(self):
         stroke = {"action": "stroke", "params": {"paths": [[[0, 0], [50, 50]], [[50, 50, .6], [100, 100]]]}}
-        command = commands.prepare({"action": "batch", "params": {
+        command = compiler.prepare({"action": "batch", "params": {
             "commands": [stroke, {"action": "get_current_brush"}],
             "viewport": [10, 20, 20, 40], "coordinate_space": [100, 100]}})
         self.assertEqual(command.children[1].params["points"][0], (20, 40, .6))
@@ -593,7 +604,7 @@ class CommandTests(unittest.TestCase):
                      {"paths": [path], "preview": {"region": [-1, 0, 20, 40]}}):
             self.assertIn("error", self.run_command("stroke", **args))
             self.assertFalse(self.node.calls)
-        command = commands.prepare({"action": "batch", "params": {"commands": [
+        command = compiler.prepare({"action": "batch", "params": {"commands": [
             {"action": "stroke", "params": {"paths": [path, path]}},
             {"action": "stroke", "params": {"points": path, "layer_id": "missing"}}]}})
         reply = command.response(self.executor.execute(command))
@@ -603,20 +614,20 @@ class CommandTests(unittest.TestCase):
 
     def test_target_restores_active_layer_and_summary_on_success_and_failure(self):
         previous = self.run_command("create_layer")["layer_id"]
-        command = commands.prepare({"action": "stroke", "params": {"points": [[1, 2], [3, 4]], "layer_id": "target"}})
+        command = compiler.prepare({"action": "stroke", "params": {"points": [[1, 2], [3, 4]], "layer_id": "target"}})
         self.assertEqual(command.response(self.executor.execute(command)), {"ok": True})
         self.assertEqual(len(self.node.calls), 1)
         self.assertEqual(self.document.activeNode().uid, previous)
         self.node.fail_paint = True
         self.assertIn("error", self.executor.execute(command))
         self.assertEqual(self.document.activeNode().uid, previous)
-        listing = commands.prepare({"action": "list_layers"})
+        listing = compiler.prepare({"action": "list_layers"})
         rows = listing.response(self.executor.execute(listing))
         self.assertEqual(rows["active"], previous)
         self.assertEqual(rows["layers"][0][:2], ["target", self.node.name()])
 
     def test_preview_failure_does_not_reclassify_successful_paint(self):
-        command = commands.prepare({"action": "stroke", "params": {"points": [[0, 0], [3, 4]],
+        command = compiler.prepare({"action": "stroke", "params": {"points": [[0, 0], [3, 4]],
                                     "preview": {"region": [159, 1, 4, 4]}}})
         reply = command.response(self.executor.execute(command))
         self.assertTrue(reply["ok"])
@@ -641,8 +652,8 @@ class CommandTests(unittest.TestCase):
     def test_context_validation_and_multi_path_inheritance(self):
         for name in ("", "  ", "x" * 65, 1, None):
             with self.assertRaises(commands.CommandError):
-                commands.prepare({"action": "get_current_brush", "params": {"context": name}})
-        multi = commands.prepare({"action": "stroke", "params": {
+                compiler.prepare({"action": "get_current_brush", "params": {"context": name}})
+        multi = compiler.prepare({"action": "stroke", "params": {
             "context": "hair", "paths": [[[0, 0], [1, 1]], [[2, 2], [3, 3]]]}})
         self.assertEqual(multi.context, "hair")
         self.assertTrue(multi.use_defaults)
@@ -836,15 +847,15 @@ class CommandTests(unittest.TestCase):
         result = self.run_command("stroke", points=[[0, 0], [3000, 0]], pressure=.5, smooth=False)
 
         self.assertEqual(result["status"], "ok")
-        self.assertLessEqual(result["native_calls"], commands.MAX_NATIVE_CALLS)
+        self.assertLessEqual(result["native_calls"], compiler.MAX_NATIVE_CALLS)
 
     def test_enormous_integer_is_a_command_error_not_overflow(self):
         with self.assertRaises(bridge.CommandError):
-            commands.number(10 ** 400, "x", -1e9, 1e9)
+            compiler.number(10 ** 400, "x", -1e9, 1e9)
 
     def test_http_enormous_json_integer_returns_400_without_queueing(self):
         queue = bridge.CommandQueue()
-        server = bridge.BridgeServer(0, queue, commands.prepare, {})
+        server = bridge.BridgeServer(0, queue, compiler.prepare, {}, job_actions=jobs)
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .01}, daemon=True)
         thread.start()
         connection = http.client.HTTPConnection(*server.server_address, timeout=2)
@@ -873,7 +884,7 @@ class CommandTests(unittest.TestCase):
             request = submit(*args, **kwargs)
             arrived.set()
             return request
-        server = bridge.BridgeServer(0, queue, commands.prepare, {})
+        server = bridge.BridgeServer(0, queue, compiler.prepare, {}, job_actions=jobs)
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .01}, daemon=True)
         thread.start()
         child = {"action": "list_brushes", "params": {"filter": "x" * 4096}}
@@ -1106,13 +1117,13 @@ class CommandTests(unittest.TestCase):
 
     def queued_batch(self, children):
         queue = bridge.CommandQueue()
-        request = queue.submit(commands.prepare({"action": "batch", "params": {"commands": children}}))
+        request = queue.submit(compiler.prepare({"action": "batch", "params": {"commands": children}}))
         return queue, request
 
     def test_batch_yields_one_whole_child_per_tick_without_interleaving(self):
         children = [{"action": "set_color", "params": {"color": name}} for name in ("red", "green", "blue")]
         queue, request = self.queued_batch(children)
-        second = queue.submit(commands.prepare({"action": "set_color", "params": {"color": "yellow"}}))
+        second = queue.submit(compiler.prepare({"action": "set_color", "params": {"color": "yellow"}}))
 
         for index, name in enumerate(("red", "green", "blue")):
             queue.process_one(self.executor.begin)
@@ -1257,7 +1268,7 @@ class CommandTests(unittest.TestCase):
 
     def test_reentrant_wait_for_done_cannot_advance_active_or_queued_request(self):
         queue, request = self.queued_batch([{"action": "clear"}, {"action": "clear"}])
-        pending = queue.submit(commands.prepare({"action": "clear"}))
+        pending = queue.submit(compiler.prepare({"action": "clear"}))
         nested = []
         with patch.object(self.document, "waitForDone", side_effect=lambda: nested.append(queue.process_one(self.executor.begin))):
             queue.process_one(self.executor.begin)
@@ -1282,7 +1293,7 @@ class CommandTests(unittest.TestCase):
 
     def test_shutdown_between_ticks_finishes_partial_batch_and_cancels_pending(self):
         queue, request = self.queued_batch([{"action": "clear"}, {"action": "clear"}])
-        pending = queue.submit(commands.prepare({"action": "clear"}))
+        pending = queue.submit(compiler.prepare({"action": "clear"}))
         queue.process_one(self.executor.begin)
 
         queue.close()
@@ -1388,7 +1399,7 @@ class CommandTests(unittest.TestCase):
 
     def test_parsed_params_cannot_be_changed(self):
         raw = {"action": "stroke", "params": {"points": [[0, 0], [1, 1]]}}
-        prepared = commands.prepare(raw)
+        prepared = compiler.prepare(raw)
         raw["params"]["points"][0][0] = 99
 
         self.assertEqual(prepared.params["points"][0][0], 0)
@@ -2074,6 +2085,62 @@ class CommandTests(unittest.TestCase):
                     if change == "layer":
                         self.assertIs(self.document.active, other)
 
+    def test_temporary_mode_restores_eraser_after_composite_change(self):
+        self.run_command("set_brush", blending_mode="screen")
+        before = self.run_command("set_brush", eraser=True)
+        self.assertTrue(before["eraser"])
+        self.run_command("stroke", points=[[0, 0], [10, 10]], blending_mode="multiply")
+        self.assertTrue(self.node.calls)
+        self.assertEqual(self.run_command("get_current_brush"), before)
+
+    def test_color_change_and_plain_stroke_keep_eraser(self):
+        self.run_command("set_brush", eraser=True)
+        self.run_command("set_color", color="#aa8080")
+        self.assertTrue(self.app.view.eraserMode())
+        self.run_command("stroke", points=[[0, 0], [6, 12]])
+        self.assertTrue(self.node.calls)
+        self.assertTrue(self.app.view.eraserMode())
+
+    def test_temporary_mode_restores_named_brush_and_gui_on_failure(self):
+        self.run_command("set_brush", blending_mode="screen", context="ink")
+        modes = []
+        def fail(*args):
+            modes.append(self.app.view.currentBlendingMode())
+            raise RuntimeError("brush failed")
+        with patch.object(self.node, "paintPath", side_effect=fail):
+            result = self.run_command("draw", context="ink", code="M0 0 L40 40", blending_mode="multiply")
+        self.assertIn("brush failed", result["error"])
+        self.assertEqual(modes, ["multiply"])
+        self.assertEqual(self.run_command("get_current_brush", context="ink")["blending_mode"], "screen")
+        self.assertEqual(self.app.view.currentBlendingMode(), "normal")
+
+    def test_preset_remembers_its_own_mode_after_temporary_stroke(self):
+        view = self.app.view
+        modes = {"Other": "screen"}
+        def switch(preset):
+            modes[view.preset.name()] = view.mode
+            view.preset = preset
+            view.mode = modes[preset.name()]
+        other = SimpleNamespace(name=lambda: "Other")
+        with patch.object(view, "setCurrentBrushPreset", side_effect=switch), \
+             patch.object(self.app, "resources", return_value={"Other": other}):
+            self.run_command("stroke", points=[[1, 2], [4, 5]], preset="Other", blending_mode="multiply")
+        self.assertTrue(self.node.calls)
+        self.assertEqual((view.preset.name(), view.mode, modes["Other"]), ("Basic", "normal", "screen"))
+
+    def test_compiled_plan_counts_top_level_commands_and_expanded_paths(self):
+        raw = {"action": "batch", "params": {"commands": [
+            {"action": "create_layer"}, {"action": "draw", "params": {"code": "repeat 3 1 1 M0 0 L5 6"}},
+            {"action": "stroke", "params": {"paths": [[[1, 2], [3, 4]], [[4, 6], [7, 9]]]}}]}}
+        plan = compiler.prepare(raw).plan(raw)
+        self.assertEqual((plan["command_count"], plan["step_count"], plan["path_count"]), (3, 6, 5))
+
+    def test_invalid_blend_cannot_create_a_trial_layer(self):
+        for code, mode in (("M0 0 L1 1", "unknown"), ("taper M0 0 L20 20", "screen")):
+            result = self.run_command("draw", code=code, size=2, blending_mode=mode, trial="Draft")
+            self.assertIn("error", result)
+        self.assertEqual(self.document.root.children, [self.node])
+
     def test_temporary_brush_restored_after_paint_failure(self):
         before = self.run_command("set_brush", size=2.5, flow=.4, rotation=23, eraser=True)
         self.assertEqual((before["size"], before["flow"], before["rotation"], before["eraser"]), (2.5, .4, 23, True))
@@ -2085,6 +2152,53 @@ class CommandTests(unittest.TestCase):
         self.assertIn("error", self.run_command("set_brush", preset="Bas", exact_match=True))
         for field in ({"flow": 2}, {"rotation": 361}, {"eraser": 1}, {"exact_match": "false"}):
             self.assertIn("error", self.run_command("set_brush", **field))
+
+    def test_catalog_and_brush_pagination_share_installed_names(self):
+        presets = {name: object() for name in ("Ink C", "Ink a", "INK B", "Other")}
+        with patch.object(self.app, "resources", return_value=presets):
+            first = self.run_command("list_resources", kind="preset", filter="ink", limit=2)
+            self.assertEqual((first["items"], first["next_offset"], first["total"]), (["Ink a", "INK B"], 2, 3))
+            last = self.run_command("list_brushes", filter="Ink", offset=first["next_offset"])
+            self.assertEqual((last["brushes"], last["next_offset"]), (["Ink C"], None))
+            self.assertEqual(self.run_command("list_brushes", offset=55)["count"], 0)
+            self.assertIn("Ambiguous", self.run_command("set_brush", preset="Ink")["error"])
+            self.assertEqual(self.app.view.preset.name(), "Basic")
+
+    def test_engine_filter_precedes_page_limit_and_does_not_guess_from_names(self):
+        catalog = importlib.import_module(PACKAGE + ".catalog")
+        presets = {"A Smudge": "paintbrush", "B": "colorsmudge", "C": "colorsmudge"}
+        with patch.object(self.app, "resources", return_value=presets), patch.object(catalog, "_engine", side_effect=lambda r: r):
+            page = self.run_command("list_resources", kind="preset", engine="colorsmudge", limit=1)
+            self.assertEqual((page["items"], page["total"], page["next_offset"]), (["B"], 2, 1))
+            tail = self.run_command("list_brushes", engine="colorsmudge", offset=page["next_offset"])
+            self.assertEqual(tail["brushes"], ["C"])
+            self.assertIn("error", self.run_command("list_resources", kind="palette", engine="paintbrush"))
+
+    def test_unknown_presets_fail_before_allocating_a_preview(self):
+        with patch.object(self.app, "createDocument") as create:
+            for options in ({"presets": ["Basic", "unknown"]}, {"presets": ["Basic"]},
+                            {"presets": ["A", "A"]}, {"preset": "A", "presets": ["A", "B"]}):
+                self.assertIn("error", self.run_command("preview_brush", **options))
+            create.assert_not_called()
+
+    def test_only_registered_extensions_receive_valid_arguments(self):
+        extensions = importlib.import_module(PACKAGE + ".extensions")
+        called = []
+        def measure(amount):
+            called.append(amount)
+            return self.document.width() * amount
+        extensions.register("test.measure", measure, description="Scaled width", parameters={"amount": "integer"}, effects="read")
+        self.addCleanup(extensions.unregister, "test.measure")
+        entry = self.run_command("list_resources", kind="extension", filter="test.measure")["items"][0]
+        self.assertEqual(entry["parameters"], {"amount": "integer"})
+        for name, args in (("test.measure", {"amount": True}), ("test.measure", {}), ("test.absent", {})):
+            failure = self.run_command("run_extension", name=name, arguments=args)
+            self.assertIn("error", failure)
+            self.assertFalse(failure["execution_started"])
+        self.assertEqual(called, [])
+        value = self.run_command("run_extension", name="test.measure", arguments={"amount": 2})
+        self.assertEqual(value["result"], 2 * self.document.width())
+        self.assertEqual(called, [2])
 
     def test_deform_category_and_preview_grid(self):
         brushes = importlib.import_module(PACKAGE + ".brushes")
@@ -2116,7 +2230,7 @@ class CommandTests(unittest.TestCase):
         for mode in ("errors", "summary", "full"):
             for pressure in (1, .5):
                 stroke = {"action": "stroke", "params": {"points": [[10, 10], [18, 10]], "pressure": pressure}}
-                command = commands.prepare({"action": "batch", "params": {"commands": [stroke] * 2, "result_mode": mode}})
+                command = compiler.prepare({"action": "batch", "params": {"commands": [stroke] * 2, "result_mode": mode}})
                 reply = command.response(self.executor.execute(command))
                 warnings = reply.get("warnings", [])
                 self.assertEqual(commands.UNDO_STEPS_NOTE in warnings, mode == "full")

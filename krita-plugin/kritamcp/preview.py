@@ -83,16 +83,17 @@ def attach_mapping(result, viewport):
 
 def feedback(document, node, options, bounds):
     width, height = document.width(), document.height()
-    auto = options.get("source") == "auto"
+    detail = options.get("source") == "detail"
+    auto = detail or options.get("source") == "auto"
     rect = options.get("region") or _frame(bounds if auto else None, width, height)
     mirror = options.get("mirror", False)
-    scale = min(3, 768 / max(rect[2:])) if auto else options.get("scale", 1)
+    scale = min(3, (512 if detail else 768) / max(rect[2:])) if auto else options.get("scale", 1)
     if auto and rect[2:] == (width, height):
         scale = min(1, scale)
     image = inline_image(document=document, node=node, region=rect, scale=scale, mirror=mirror)
     if not mirror:
         attach_mapping(image, rect)
-    if options.get("overview", auto) and tuple(rect[2:]) != (width, height):
+    if options.get("overview", auto and not detail) and tuple(rect[2:]) != (width, height):
         overview = document.thumbnail(256, 256)
         if not overview.isNull():
             small = _encode(overview.mirrored(True, False) if mirror else overview)
