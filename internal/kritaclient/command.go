@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -13,49 +14,84 @@ type Command struct {
 	params json.RawMessage
 }
 
-type BatchError struct{ Err error }
-
-func (e *BatchError) Error() string { return e.Err.Error() }
-func (e *BatchError) Unwrap() error { return e.Err }
-
-func ParseTool(action string, raw json.RawMessage) (Command, error) {
+func decodeFields(raw json.RawMessage) (Object, error) {
 	if len(raw) == 0 {
-		raw = json.RawMessage("{}")
+		return Object{}, nil
 	}
-	if action == "health" {
-		params, err := InputSchema(action).parse(raw)
-		return Command{action, params}, err
+	var fields Object
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return nil, invalid("params", "expected object")
 	}
-	if action == "draw_shape" {
-		var fields Object
-		if err := json.Unmarshal(raw, &fields); err != nil {
-			return Command{}, fmt.Errorf("decode parameters: %w", err)
-		}
-		if _, exists := fields["line_width"]; exists {
-			return Command{}, invalid("line_width", "unknown tool parameter (available only in batch)")
-		}
-	}
-	return Parse(action, raw)
+	return fields, nil
 }
 
-func (c Command) Action() string          { return c.action }
+// ParseTool translates only MCP routing fields. Batches use internal action names directly.
+func ParseTool(tool string, raw json.RawMessage) (Command, error) {
+	fields, err := decodeFields(raw)
+	if err != nil {
+		return Command{}, err
+	}
+	action := tool
+	switch tool {
+	case "health":
+		return Command{action: tool}, healthSchema.validateFields(fields)
+	case "view":
+		action = "get_canvas"
+		for _, key := range []string{"x", "y", "width", "height"} {
+			if fields[key] != nil {
+				return Command{}, invalid(key, "use region [x,y,w,h] or pixel [x,y]")
+			}
+		}
+		if fields["region"] != nil || fields["pixel"] != nil {
+			key, keys := "region", []string{"x", "y", "width", "height"}
+			action = "get_canvas_region"
+			if fields["pixel"] != nil {
+				if fields["region"] != nil {
+					return Command{}, invalid("pixel", "cannot combine with region")
+				}
+				key, keys, action = "pixel", keys[:2], "get_color_at"
+			}
+			var values []json.RawMessage
+			if json.Unmarshal(fields[key], &values) != nil || len(values) != len(keys) {
+				return Command{}, invalid(key, fmt.Sprintf("expected %d integers", len(keys)))
+			}
+			delete(fields, key)
+			for i, name := range keys {
+				fields[name] = values[i]
+			}
+		}
+	case "context", "draw", "batch", "job":
+		// The tool name is the action.
+	default:
+		actions, ok := groups[tool]
+		if !ok {
+			return Command{}, invalid("tool", "unknown tool: "+tool)
+		}
+		if json.Unmarshal(fields["action"], &action) != nil || !slices.Contains(actions, action) {
+			return Command{}, invalid("action", "expected one of: "+strings.Join(actions, ", "))
+		}
+		delete(fields, "action")
+	}
+	return parseAction(action, fields)
+}
+
 func (c Command) Params() json.RawMessage { return append(json.RawMessage(nil), c.params...) }
 
 func Parse(action string, raw json.RawMessage) (Command, error) {
+	fields, err := decodeFields(raw)
+	if err != nil {
+		return Command{}, err
+	}
+	return parseAction(action, fields)
+}
+
+func parseAction(action string, fields Object) (Command, error) {
 	schema, ok := actionSchemas[action]
 	if !ok {
 		return Command{}, invalid("action", "Unknown action: "+action)
 	}
-	if len(raw) == 0 {
-		raw = json.RawMessage("{}")
-	}
-	params, err := schema.parse(raw)
-	if err != nil {
+	if err := schema.validateFields(fields); err != nil {
 		return Command{}, fmt.Errorf("Invalid %s parameters: %w", action, err)
-	}
-	var fields Object
-	if err := json.Unmarshal(params, &fields); err != nil {
-		return Command{}, fmt.Errorf("decode parameters: %w", err)
 	}
 	// Only Krita can check that a viewport has an effective coordinate_space:
 	// the batch or the active document's context (even default) may supply it.
@@ -70,6 +106,27 @@ func Parse(action string, raw json.RawMessage) (Command, error) {
 		}
 	}
 	switch action {
+	case "job":
+		op := string(fields["operation"])
+		if op != `"wait"` && fields["timeout_ms"] != nil {
+			return Command{}, invalid("timeout_ms", "only valid for wait")
+		}
+		if op == `"list"` {
+			if fields["job_id"] != nil || fields["request_id"] != nil {
+				return Command{}, invalid("list", "only context can filter jobs")
+			}
+		} else {
+			if fields["context"] != nil {
+				return Command{}, invalid("context", "only valid for list")
+			}
+			if (fields["job_id"] == nil) == (fields["request_id"] == nil) {
+				return Command{}, invalid("job", "provide exactly one of job_id and request_id")
+			}
+		}
+	case "draw":
+		if fields["trial"] != nil && fields["layer_id"] != nil {
+			return Command{}, invalid("trial", "cannot combine with layer_id")
+		}
 	case "context":
 		operation := string(fields["operation"])
 		if operation == `"clone"` {
@@ -127,11 +184,10 @@ func Parse(action string, raw json.RawMessage) (Command, error) {
 			return Command{}, invalid("erase", "cannot use color or preserve_alpha")
 		}
 	case "get_canvas_region":
-		var region struct{ Width, Height int }
-		if err := json.Unmarshal(params, &region); err != nil {
-			return Command{}, fmt.Errorf("decode preview region: %w", err)
-		}
-		if region.Width*region.Height > 16_000_000 {
+		// Schema bounds both dimensions to positive integers <= 32768.
+		width, _ := strconv.Atoi(string(fields["width"]))
+		height, _ := strconv.Atoi(string(fields["height"]))
+		if width*height > 16_000_000 {
 			return Command{}, invalid("width", "Preview region exceeds 16M pixels")
 		}
 	case "batch":
@@ -145,18 +201,19 @@ func Parse(action string, raw json.RawMessage) (Command, error) {
 		}
 		aliases := make(map[string]bool)
 		for index, entry := range entries {
-			if _, known := actionSchemas[entry.Action]; !known || entry.Action == "batch" || entry.Action == "context" {
-				return Command{}, &BatchError{invalid("commands", fmt.Sprintf("Invalid batch action at index %d: %s", index, entry.Action))}
+			if _, known := actionSchemas[entry.Action]; !known || entry.Action == "batch" || entry.Action == "context" || entry.Action == "job" {
+				return Command{}, invalid("commands", fmt.Sprintf("Invalid batch action at index %d: %s", index, entry.Action))
 			}
-			child, err := Parse(entry.Action, entry.Params)
+			values, err := decodeFields(entry.Params)
 			if err == nil {
-				var values Object
-				if err = json.Unmarshal(entry.Params, &values); err == nil {
-					err = validateChild(values, entry.As, aliases)
-				}
+				err = validateChild(values, entry.As, aliases)
+			}
+			var child Command
+			if err == nil {
+				child, err = parseAction(entry.Action, values)
 			}
 			if err != nil {
-				return Command{}, &BatchError{fmt.Errorf("Invalid batch parameters at index %d: %w", index, err)}
+				return Command{}, fmt.Errorf("Invalid batch parameters at index %d: %w", index, err)
 			}
 			entries[index].Params = child.params
 		}
@@ -195,7 +252,7 @@ func Parse(action string, raw json.RawMessage) (Command, error) {
 			return Command{}, invalid("preserve_alpha", "Generated independent layers do not support preserve_alpha=True")
 		}
 	}
-	params, err = json.Marshal(fields)
+	params, err := json.Marshal(fields)
 	if err != nil {
 		return Command{}, fmt.Errorf("encode parameters: %w", err)
 	}
@@ -210,11 +267,10 @@ func (c Command) MarshalJSON() ([]byte, error) {
 }
 
 func validateChild(fields Object, alias string, aliases map[string]bool) error {
-	if fields["context"] != nil {
-		return invalid("context", "only valid on the outer batch")
-	}
-	if fields["preview"] != nil || fields["result_mode"] != nil || fields["inline"] != nil {
-		return invalid("params", "preview, inline and result_mode belong on the outer call only")
+	for _, key := range []string{"context", "preview", "result_mode", "inline", "async", "request_id", "dry_run", "trial"} {
+		if fields[key] != nil {
+			return invalid(key, "not allowed in batch children")
+		}
 	}
 	for _, key := range []string{"layer_id", "parent_id", "above_id"} {
 		if raw := fields[key]; raw != nil {

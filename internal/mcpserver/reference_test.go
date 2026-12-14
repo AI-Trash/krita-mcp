@@ -2,153 +2,106 @@ package mcpserver
 
 import (
 	"encoding/json"
-	"os"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestCapturedReference_whenDiscoveryAndAllToolResults(t *testing.T) {
-	data, err := os.ReadFile("testdata/tools_reference.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var reference struct {
-		Reply         json.RawMessage            `json:"reply"`
-		OutputSchemas map[string]json.RawMessage `json:"output_schemas"`
-		Tools         map[string]struct {
-			InputSchema json.RawMessage `json:"input_schema"`
-			Output      string          `json:"output"`
-			Result      json.RawMessage `json:"result"`
-		} `json:"tools"`
-		BrushFormatting []struct {
-			Arguments json.RawMessage `json:"arguments"`
-			Result    json.RawMessage `json:"result"`
-		} `json:"brush_formatting"`
-	}
-	if err := json.Unmarshal(data, &reference); err != nil {
-		t.Fatal(err)
-	}
-	if len(reference.Tools) != len(toolArguments) {
-		t.Fatalf("reference tools=%d", len(reference.Tools))
-	}
-	plugin := newPlugin(t)
-	plugin.respond(200, string(reference.Reply))
-	session := connectBinary(t, plugin, buildBinary(t))
+func TestDiscoveryCoversPublicRoutes(t *testing.T) {
+	session := connectMemory(t, newPlugin(t))
 	tools, err := session.ListTools(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	discovered := make(map[string]*mcp.Tool, len(tools.Tools))
+	type schema struct {
+		Required   []string
+		Properties map[string]struct{ Enum []string }
+	}
+	discovered := map[string]schema{}
 	for _, tool := range tools.Tools {
-		discovered[strings.TrimPrefix(tool.Name, "krita_")] = tool
-	}
-	for action, expected := range reference.Tools {
-		tool, exists := discovered[action]
-		if !exists {
-			t.Fatalf("missing tool krita_%s", action)
-		}
-		t.Run(tool.Name, func(t *testing.T) {
-			assertSchema(t, tool.InputSchema, expected.InputSchema)
-			output, exists := reference.OutputSchemas[expected.Output]
-			if !exists {
-				t.Fatalf("unknown reference output %q", expected.Output)
-			}
-			assertSchema(t, tool.OutputSchema, output)
-			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool.Name, Arguments: toolArguments[action]})
-			if err != nil {
-				t.Fatal(err)
-			}
-			switch expected.Output {
-			case "legacy":
-				assertLegacyResult(t, result, expected.Result)
-			case "object":
-				if result.IsError || len(result.Content) != 1 {
-					t.Fatalf("result=%+v", result)
-				}
-				encoded, err := json.Marshal(result.StructuredContent)
-				if err != nil {
-					t.Fatal(err)
-				}
-				assertJSON(t, encoded, reference.Reply)
-				text, ok := result.Content[0].(*mcp.TextContent)
-				if !ok {
-					t.Fatal("expected JSON text content")
-				}
-				assertJSON(t, json.RawMessage(text.Text), reference.Reply)
-			default:
-				t.Fatalf("unsupported reference output %q", expected.Output)
-			}
-		})
-	}
-	for _, example := range reference.BrushFormatting {
-		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_set_brush", Arguments: example.Arguments})
+		var input schema
+		raw, err := json.Marshal(tool.InputSchema)
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertLegacyResult(t, result, example.Result)
-	}
-	if want := len(reference.Tools) + len(reference.BrushFormatting); len(plugin.received()) != want {
-		t.Fatalf("expected %d calls, got %d", want, len(plugin.received()))
-	}
-}
-
-func assertLegacyResult(t *testing.T, result *mcp.CallToolResult, expected json.RawMessage) {
-	t.Helper()
-	if result.IsError || len(result.Content) != 1 {
-		t.Fatalf("result=%+v", result)
-	}
-	encoded, err := json.Marshal(result.StructuredContent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertJSON(t, encoded, expected)
-	var wrapper struct {
-		Result string `json:"result"`
-	}
-	if err := json.Unmarshal(expected, &wrapper); err != nil {
-		t.Fatal(err)
-	}
-	text, ok := result.Content[0].(*mcp.TextContent)
-	if !ok || text.Text != wrapper.Result {
-		t.Fatalf("legacy content differs: %+v", result.Content)
-	}
-}
-
-func assertSchema(t *testing.T, actual any, expected json.RawMessage) {
-	t.Helper()
-	encoded, err := json.Marshal(actual)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var schema any
-	if err := json.Unmarshal(encoded, &schema); err != nil {
-		t.Fatal(err)
-	}
-	encoded, err = json.Marshal(normalizeSchema(schema))
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertJSON(t, encoded, expected)
-}
-
-func normalizeSchema(schema any) any {
-	switch value := schema.(type) {
-	case []any:
-		for index, item := range value {
-			value[index] = normalizeSchema(item)
+		if err := json.Unmarshal(raw, &input); err != nil {
+			t.Fatal(err)
 		}
-	case map[string]any:
-		for key, item := range value {
-			empty, isObject := item.(map[string]any)
-			if (key == "properties" && isObject && len(empty) == 0) ||
-				(key == "additionalProperties" && ((isObject && len(empty) == 0) || item == true)) {
-				delete(value, key)
-			} else {
-				value[key] = normalizeSchema(item)
+		discovered[tool.Name] = input
+	}
+	expected := map[string]bool{}
+	for action, tc := range toolCases {
+		name := "krita_" + tc.tool
+		expected[name] = true
+		input, ok := discovered[name]
+		if !ok {
+			t.Fatalf("missing %s", name)
+		}
+		var args map[string]json.RawMessage
+		if err := json.Unmarshal(tc.args, &args); err != nil {
+			t.Fatal(err)
+		}
+		for key := range args {
+			if _, ok := input.Properties[key]; !ok {
+				t.Errorf("%s: missing %s for %s", name, key, action)
 			}
 		}
+		if args["action"] != nil && (!slices.Contains(input.Required, "action") || !slices.Contains(input.Properties["action"].Enum, action)) {
+			t.Errorf("%s does not advertise %s", name, action)
+		}
 	}
-	return schema
+	for name := range discovered {
+		if !expected[name] {
+			t.Errorf("unexpected public tool %s", name)
+		}
+	}
+}
+
+func TestToolWireParameters(t *testing.T) {
+	plugin := newPlugin(t)
+	session := connectMemory(t, plugin)
+	for _, tc := range []struct{ tool, action, args, want string }{
+		{"view", "get_canvas_region", `{"region":[4,6,30,40],"layer_id":"ink","scale":1.5}`, `{"x":4,"y":6,"width":30,"height":40,"filename":"region.png","layer_id":"ink","scale":1.5}`},
+		{"view", "get_color_at", `{"pixel":[3,7]}`, `{"x":3,"y":7}`},
+		{"view", "get_canvas", `{"scale":0.1}`, `{"scale":0.1,"filename":"canvas.png","show_grid":false,"grid_spacing":100}`},
+		{"paint", "stroke", `{"action":"stroke","points":[[1,2],[3,4]],"async":true,"request_id":"p","dry_run":false}`, `{"points":[[1,2],[3,4]],"pressure":1,"smooth":true,"taper_start":0,"taper_end":0,"preserve_alpha":false,"async":true,"request_id":"p","dry_run":false}`},
+		{"batch", "batch", `{"commands":[{"action":"draw","params":{"code":"M 1 2 L 3 4"}}],"preview":"auto","async":false,"request_id":"b","dry_run":true}`, ""},
+		{"draw", "draw", `{"code":"M 1 2 L 3 4","trial":"Ink","profile":"lash","async":true,"request_id":"d","preview":{"region":[0,0,20,20],"overview":true,"mirror":false}}`, ""},
+		{"job", "job", `{"operation":"wait","request_id":"d","timeout_ms":20000}`, ""},
+		{"job", "job", `{"operation":"cancel","job_id":"42"}`, ""},
+	} {
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_" + tc.tool, Arguments: json.RawMessage(tc.args)})
+		if err != nil || result.IsError {
+			t.Fatalf("%s: %+v %v", tc.args, result, err)
+		}
+		requests := plugin.received()
+		if tc.want == "" {
+			tc.want = tc.args
+		}
+		assertJSON(t, requests[len(requests)-1].Body, json.RawMessage(`{"action":"`+tc.action+`","params":`+tc.want+`}`))
+	}
+}
+
+func TestJobPartialFailureKeepsMappingAndImages(t *testing.T) {
+	plugin := newPlugin(t)
+	session := connectMemory(t, plugin)
+	const detail = `"error":"interrupted","completed_count":2,"trial_layer_id":"ink","overview_size":[32,32],"mapping":{"viewport":[10,12,30,40],"coordinate_space":[60,80]}`
+	plugin.respond(200, `{`+detail+`,"_png":"AQI=","_overview_png":"AwQ="}`)
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_job", Arguments: json.RawMessage(`{"operation":"result","job_id":"42"}`)})
+	if err != nil || !result.IsError || len(result.Content) != 3 {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	raw, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, raw, json.RawMessage(`{`+detail+`}`))
+	assertJSON(t, json.RawMessage(result.Content[0].(*mcp.TextContent).Text), raw)
+	for i, want := range []string{"\x01\x02", "\x03\x04"} {
+		img, ok := result.Content[i+1].(*mcp.ImageContent)
+		if !ok || img.MIMEType != "image/png" || string(img.Data) != want {
+			t.Fatalf("image %d: %+v", i, img)
+		}
+	}
 }

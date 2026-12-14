@@ -51,7 +51,56 @@ def validate_dimensions(width: int, height: int) -> None:
         raise PreviewError("Image exceeds preview limits: 16M pixels, 32768px per side")
 
 
-def inline_image(*, filename=None, document=None, node=None, region=None, scale=1):
+def ink_bounds(params, brush_size, previous):
+    """Conservative framing hint in canvas pixels, not a promise about dirty pixels."""
+    points = params.get("points")
+    if not points:
+        return previous
+    pen = (params.get("size") or brush_size) if "pressure" in params else params.get("feather", 0)
+    pad = max(16, pen * 1.5)
+    xs, ys = zip(*(point[:2] for point in points))
+    box = min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad
+    if not previous:
+        return box
+    return (min(box[0], previous[0]), min(box[1], previous[1]),
+            max(box[2], previous[2]), max(box[3], previous[3]))
+
+
+def _frame(bounds, width, height):
+    if bounds:
+        left, top, right, bottom = bounds
+        x, y = max(0, math.floor(left)), max(0, math.floor(top))
+        w, h = min(width, math.ceil(right)) - x, min(height, math.ceil(bottom)) - y
+        if 0 < w <= width and 0 < h <= height and w * h < width * height * .6:
+            return x, y, w, h
+    return 0, 0, width, height
+
+
+def attach_mapping(result, viewport):
+    result["mapping"] = {"viewport": list(viewport),
+                         "coordinate_space": result.get("preview_size") or [result["width"], result["height"]]}
+
+
+def feedback(document, node, options, bounds):
+    width, height = document.width(), document.height()
+    auto = options.get("source") == "auto"
+    rect = options.get("region") or _frame(bounds if auto else None, width, height)
+    mirror = options.get("mirror", False)
+    scale = min(3, 768 / max(rect[2:])) if auto else options.get("scale", 1)
+    if auto and rect[2:] == (width, height):
+        scale = min(1, scale)
+    image = inline_image(document=document, node=node, region=rect, scale=scale, mirror=mirror)
+    if not mirror:
+        attach_mapping(image, rect)
+    if options.get("overview", auto) and tuple(rect[2:]) != (width, height):
+        overview = document.thumbnail(256, 256)
+        if not overview.isNull():
+            small = _encode(overview.mirrored(True, False) if mirror else overview)
+            image.update(_overview_png=small["_png"], overview_size=small["preview_size"])
+    return image
+
+
+def inline_image(*, filename=None, document=None, node=None, region=None, scale=1, mirror=False):
     """Encode one bounded PNG. Do not let the Go client read arbitrary paths."""
     if filename is not None:
         image = QImage(filename)
@@ -70,6 +119,10 @@ def inline_image(*, filename=None, document=None, node=None, region=None, scale=
     if factor != 1:
         image = image.scaled(max(1, round(image.width() * factor)), max(1, round(image.height() * factor)),
                              Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    return _encode(image.mirrored(True, False) if mirror else image)
+
+
+def _encode(image):
     buffer = QBuffer()
     if not buffer.open(QIODevice.WriteOnly) or not image.save(buffer, "PNG"):
         raise PreviewError("Cannot encode inline PNG")

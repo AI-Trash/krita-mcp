@@ -59,7 +59,7 @@ class KritaMCPExtension(Extension):
         if self.server_thread is None:
             os.makedirs(CANVAS_OUTPUT_DIR, exist_ok=True)
             server = BridgeServer(SERVER_PORT, self.queue, prepare,
-                                  {"canvas_dir": CANVAS_OUTPUT_DIR, "commands": [action.value for action in Action]})
+                                  {"canvas_dir": CANVAS_OUTPUT_DIR, "commands": [action.value for action in Action] + ["job"]})
             self.server_thread = ServerThread(server)
             self.server_thread.start()
 

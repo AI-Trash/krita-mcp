@@ -47,10 +47,17 @@ class SamplingTests(unittest.TestCase):
                                                        taper_start=begin, taper_end=finish)
 
                     expected = [(0, 0, 0 if begin else .4)]
-                    if length > 2:
+                    if length > 2 or (begin and finish):
                         expected.append((length / 2, 0, .4))
                     expected.append((length, 0, 0 if finish else .4))
                     self.assertEqual(sampled, expected)
+
+    def test_polygon_flattening_subdivides_curves_not_long_straight_edges(self) -> None:
+        flat = rendering.flatten_bezier([(0, 0), (10000, 0), (20000, 0), (30000, 0),
+                                         (30000, 8), (30008, 8), (30008, 0)])
+        self.assertEqual(flat[:2], [(0, 0), (30000, 0)])
+        self.assertIn((30004, 6), flat)
+        self.assertEqual(flat[-1], (30008, 0))
 
     def test_bezier_deviation_and_pressure_errors_remain_bounded(self) -> None:
         points = [(0, 0, .2), (4 / 3, 8, 1), (8 / 3, -8, 0), (4, 0, .8)]

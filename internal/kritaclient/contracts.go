@@ -46,9 +46,20 @@ func makeContracts() map[string]*Schema {
 	zoom := &Schema{Type: "number", Minimum: pointer(.1), Maximum: pointer(8.0)}
 	space := &Schema{Type: "array", Items: positive, MinItems: 2, MaxItems: 2}
 	viewport := &Schema{Type: "array", PrefixItems: []*Schema{coordinate, coordinate, positive, positive}, MinItems: 4, MaxItems: 4}
-	feedbackRegion := object(map[string]*Schema{"region": region, "scale": zoom, "layer_id": nonempty}, "region")
+	feedbackRegion := object(map[string]*Schema{"region": region, "scale": zoom, "layer_id": nonempty, "overview": flag, "mirror": flag}, "region")
 	canvasRegion := object(map[string]*Schema{"rect": region, "scale": zoom, "label": text}, "rect")
+	requestID := nonblank(128)
 	schemas := map[string]*Schema{
+		"job": object(map[string]*Schema{
+			"operation": enumeration("list", "status", "result", "wait", "cancel"),
+			"job_id":    nonblank(0), "request_id": requestID,
+			"timeout_ms": {Type: "integer", Minimum: pointer(0.0), Maximum: pointer(20000.0)},
+		}, "operation"),
+		"draw": object(map[string]*Schema{
+			"code": nonblank(0), "trial": nonblank(0), "preset": nonempty,
+			"size": positive, "color": color, "opacity": unit, "flow": unit, "eraser": flag,
+			"profile": enumeration("flat", "hair", "lash", "ink", "ribbon"),
+		}, "code"),
 		"context": object(map[string]*Schema{
 			"operation": enumeration("create", "list", "get", "update", "clone", "reset", "delete"),
 			"name":      contextName, "layer_id": nonempty, "coordinate_space": space, "scale_brush_size": flag,
@@ -84,6 +95,7 @@ func makeContracts() map[string]*Schema {
 			"layer_id": nullable(nonempty), "filename": defaulted(nonempty, `"region.png"`),
 		}, "x", "y", "width", "height"),
 		"get_canvas": object(map[string]*Schema{
+			"scale":    zoom,
 			"filename": defaulted(nonempty, `"canvas.png"`), "show_grid": defaulted(flag, "false"),
 			"grid_spacing":        defaulted(&Schema{Type: "integer", Minimum: pointer(8.0), Maximum: pointer(32768.0)}, "100"),
 			"diff_with_reference": nullable(nonempty),
@@ -147,13 +159,13 @@ func makeContracts() map[string]*Schema {
 			"action": nonempty, "params": {Type: "object"}, "as": matching(`^[A-Za-z_][A-Za-z0-9_]*$`),
 		}, "action", "params")}}, "commands"),
 	}
-	feedback := &Schema{AnyOf: []*Schema{enumeration("canvas", "layer"), flag, feedbackRegion}}
+	feedback := &Schema{AnyOf: []*Schema{enumeration("auto", "canvas", "layer"), flag, feedbackRegion}}
 	combine := enumeration("replace", "add", "subtract", "intersect", "xor")
 	for _, action := range []string{"select_rect", "select_ellipse", "select_polygon", "select_by_alpha"} {
 		schemas[action].Properties["combine"] = combine
 	}
 	mode := enumeration("summary", "errors", "full")
-	for _, action := range []string{"stroke", "fill", "draw_shape", "fill_selection", "clear", "fill_polygon", "gradient_polygon", "batch"} {
+	for _, action := range []string{"draw", "stroke", "fill", "draw_shape", "fill_selection", "clear", "fill_polygon", "gradient_polygon", "batch"} {
 		fields := schemas[action].Properties
 		fields["result_mode"], fields["preview"] = mode, feedback
 		if action != "batch" {
@@ -161,7 +173,7 @@ func makeContracts() map[string]*Schema {
 		}
 	}
 	for _, schema := range []*Schema{
-		feedbackRegion, schemas["batch"], schemas["stroke"], schemas["fill"], schemas["draw_shape"],
+		schemas["draw"], schemas["batch"], schemas["stroke"], schemas["fill"], schemas["draw_shape"],
 		schemas["fill_polygon"], schemas["gradient_polygon"], schemas["select_polygon"], rect,
 		schemas["get_canvas"], schemas["get_canvas_region"], schemas["transform_layer"], schemas["modify_selection"],
 	} {
@@ -171,6 +183,10 @@ func makeContracts() map[string]*Schema {
 	}
 	for _, action := range []string{"get_canvas", "get_canvas_region", "preview_brush"} {
 		schemas[action].Properties["inline"] = flag
+	}
+	for _, action := range []string{"draw", "batch", "stroke"} {
+		fields := schemas[action].Properties
+		fields["async"], fields["request_id"], fields["dry_run"] = flag, requestID, flag
 	}
 	schemas["fill_selection"].Properties["erase"] = flag
 	schemas["list_layers"].Properties["result_mode"] = enumeration("summary", "full")
@@ -183,36 +199,60 @@ func makeContracts() map[string]*Schema {
 	return schemas
 }
 
-func InputSchema(action string) *Schema {
-	// Advertise the implicit default without injecting it into HTTP commands or batch children.
-	context := defaulted(contextName, `"default"`)
-	if action == "health" {
-		return object(map[string]*Schema{"context": context})
-	}
-	schema := actionSchemas[action]
-	copy := *schema
-	copy.Properties = maps.Clone(schema.Properties)
-	copy.Properties["context"] = context
-	for _, name := range toolTextFields[action] {
-		field := *copy.Properties[name]
-		if len(field.AnyOf) > 0 {
-			field = *nullable(text)
-		} else {
-			field.MinLength = 0
-		}
-		copy.Properties[name] = &field
-	}
-	switch action {
-	case "draw_shape":
-		delete(copy.Properties, "line_width")
-	case "list_brushes":
-		copy.Properties["limit"] = defaulted(positiveInt, "20")
-	}
-	return &copy
+// Each group's first occurrence of a field supplies its discovery schema.
+// Put the broadest variant first (e.g. stroke also accepts pressure points).
+// Dispatch validates against the chosen action, including its required fields.
+var groups = map[string][]string{
+	"document":  {"new_canvas", "open_file", "save", "undo", "redo"},
+	"layer":     {"list_layers", "set_layer_properties", "create_layer", "create_group", "set_active_layer", "move_layer", "duplicate_layer", "transform_layer", "merge_down", "ungroup", "delete_layer"},
+	"selection": {"select_rect", "select_ellipse", "select_polygon", "select_by_alpha", "modify_selection", "fill_selection", "deselect"},
+	"brush":     {"preview_brush", "set_color", "set_brush", "get_current_brush", "list_brushes"},
+	"paint":     {"stroke", "fill", "draw_shape", "fill_polygon", "gradient_polygon", "clear"},
 }
 
-var toolTextFields = map[string][]string{
-	"set_brush": {"preset"}, "save": {"path"}, "open_file": {"path"},
-	"get_canvas": {"filename", "diff_with_reference"}, "create_layer": {"name"},
-	"set_layer_properties": {"layer_id", "name"}, "set_active_layer": {"layer_id"},
+var healthSchema = object(map[string]*Schema{"context": contextName})
+
+func InputSchema(tool string) *Schema {
+	switch tool {
+	case "health":
+		return healthSchema
+	case "context", "job", "batch":
+		return actionSchemas[tool]
+	case "draw":
+		fields := maps.Clone(actionSchemas[tool].Properties)
+		// The bridge defaults to auto only for standalone draw, never a batch child.
+		fields["preview"] = defaulted(fields["preview"], `"auto"`)
+		return object(fields, "code")
+	case "view":
+		fields := maps.Clone(actionSchemas["get_canvas"].Properties)
+		fields["show_grid"] = flag
+		grid := *fields["grid_spacing"]
+		grid.Default = nil
+		fields["grid_spacing"] = &grid
+		region := actionSchemas["get_canvas_region"].Properties
+		fields["filename"] = nonempty
+		fields["layer_id"] = region["layer_id"]
+		fields["region"] = &Schema{Type: "array", PrefixItems: []*Schema{region["x"], region["y"], region["width"], region["height"]}, MinItems: 4, MaxItems: 4}
+		fields["pixel"] = &Schema{Type: "array", Items: integer, MinItems: 2, MaxItems: 2}
+		return object(fields)
+	}
+	actions := groups[tool]
+	if len(actions) == 0 {
+		return nil
+	}
+	fields := map[string]*Schema{"action": enumeration(actions...)}
+	for _, action := range actions {
+		for name, field := range actionSchemas[action].Properties {
+			if fields[name] == nil {
+				// Action-specific defaults must not leak to sibling actions.
+				if field.Default != nil {
+					copy := *field
+					copy.Default = nil
+					field = &copy
+				}
+				fields[name] = field
+			}
+		}
+	}
+	return object(fields, "action")
 }

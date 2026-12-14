@@ -3,7 +3,7 @@
 Coordinates stay in document space. Sampling uses <=4px chords and <=0.2px
 cubic deviation; pressure controls interpolate cubically for explicit Beziers,
 linearly between Catmull-Rom knots. Tapers are fractions of sampled arc length.
-Tapered spans longer than 2px retain an interior sample.
+Double-ended tapers retain an interior sample even on short strokes.
 Limits: 4096 controls, coordinates +/-1e9, 131072 samples, 4M raster pixels,
 32M feather channel visits. Requests exceeding a limit raise RenderError.
 SIZE_OK: the task's fixed single-module integration boundary owns these helpers.
@@ -134,25 +134,21 @@ def build_path(points: Sequence[Sequence[float]], *, smooth: bool = True,
     return path
 
 
-def sample_stroke(points: Sequence[Sequence[float]], *, smooth: bool = True,
-                  curve: str | None = None, pressure: float = 1.0,
-                  taper_start: float = 0.0, taper_end: float = 0.0) -> list[Point]:
-    """Approximate geometry/pressure for segmented native paintLine, not raster stamps."""
-    controls, mode = _points(points), _mode(smooth, curve)
-    force, begin, finish = (_number(value, (0, 1)) for value in (pressure, taper_start, taper_end))
+def _flatten(controls: list[Point], mode: _Curve, max_chord: float, limit: int,
+             tapered: bool = False) -> list[Point]:
     path = [controls[0]]
     for span in _spans(controls, mode, False):
         stack = [(span, 0)]
         while stack:
             (start, first, second, end), depth = stack.pop()
             chord = math.hypot(end[0] - start[0], end[1] - start[1])
-            if chord > MAX_CHORD * (MAX_SAMPLES - 1):
+            if chord > max_chord * (limit - 1):
                 raise RenderError("Stroke exceeds spatial sampling budget")
             expected = (_mix(start, end, 1 / 3), _mix(start, end, 2 / 3))
             error = max(math.hypot(point[0] - linear[0], point[1] - linear[1])
                         for point, linear in zip((first, second), expected))
             pressure_error = max(abs(point[2] - linear[2]) for point, linear in zip((first, second), expected))
-            chord_limit = 2 if depth == 0 and (begin or finish) else MAX_CHORD
+            chord_limit = 2 if depth == 0 and tapered else max_chord
             if chord <= chord_limit and error <= .2 and pressure_error <= .005:
                 path.append(end)
             else:
@@ -163,8 +159,26 @@ def sample_stroke(points: Sequence[Sequence[float]], *, smooth: bool = True,
                 middle = _mix(inner_left, inner_right, .5)
                 stack.extend((((middle, inner_right, right, end), depth + 1),
                               ((start, left, inner_left, middle), depth + 1)))
-            if len(path) + len(stack) > MAX_SAMPLES:
-                raise RenderError("Stroke exceeds sample budget")
+            if len(path) + len(stack) > limit:
+                raise RenderError("Path exceeds sample budget")
+    return path
+
+
+def flatten_bezier(points: Sequence[Sequence[float]]) -> list[tuple[float, float]]:
+    """Flatten for polygons: bound deviation, not the length of straight edges."""
+    path = _flatten(_points(points), _Curve.BEZIER, math.inf, 4096)
+    return [(x, y) for x, y, _ in path]
+
+
+def sample_stroke(points: Sequence[Sequence[float]], *, smooth: bool = True,
+                  curve: str | None = None, pressure: float = 1.0,
+                  taper_start: float = 0.0, taper_end: float = 0.0) -> list[Point]:
+    """Approximate geometry/pressure for segmented native paintLine, not raster stamps."""
+    controls, mode = _points(points), _mode(smooth, curve)
+    force, begin, finish = (_number(value, (0, 1)) for value in (pressure, taper_start, taper_end))
+    path = _flatten(controls, mode, MAX_CHORD, MAX_SAMPLES, bool(begin or finish))
+    if begin and finish and len(path) == 2 and path[0][:2] != path[1][:2]:
+        path.insert(1, _mix(path[0], path[1], .5))
     distances = list(accumulate((math.hypot(end[0] - start[0], end[1] - start[1])
                                  for start, end in zip(path, path[1:])), initial=0.0))
     total = distances[-1]

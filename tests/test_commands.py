@@ -518,6 +518,56 @@ class CommandTests(unittest.TestCase):
     def run_command(self, action, **params):
         return self.executor.execute({"action": action, "params": params})
 
+    def test_draw_maps_preview_back_to_original_pixels_and_keeps_trial_separate(self):
+        from PyQt5.QtGui import QImage
+        command = commands.prepare({"action": "draw", "params": {
+            "code": "ink #205060 1; M10 10 Q12 4 15 10; fill M10 10 15 10 15 11",
+            "trial": "Arc", "coordinate_space": [80, 50]}})
+        with patch.object(self.document, "thumbnail", return_value=QImage(16, 10, QImage.Format_ARGB32), create=True):
+            result = command.response(self.executor.execute(command))
+        self.assertEqual(result["completed"], 3)
+        self.assertEqual(result["trial_layer_id"], self.document.activeNode().uid)
+        self.assertFalse(self.node.calls)
+        self.assertEqual(result["native_calls"], 2)
+        self.assertEqual(result["overview_size"], [16, 10])
+        x, y, w, h = result["mapping"]["viewport"]
+        self.assertLessEqual(x, 20)
+        self.assertGreaterEqual(x + w, 30)
+        self.assertLess(w, self.document.width())
+        a, b = result["preview_size"]
+        detail = commands.prepare({"action": "draw", "params": {
+            "code": f"M0 0 L{a} {b}", **result["mapping"]}})
+        self.assertEqual(detail.children[0].params["points"][-1][:2], (x + w, y + h))
+
+    def test_draw_trial_no_mutation_on_invalid_line_or_mapped_pressure_overflow(self):
+        for code in ("M0 0 1 1; M1 1 Q2 3", "profile hair; M0 0 1 1; M0 0 100 0"):
+            result = self.run_command("draw", trial="Rejected", code=code, coordinate_space=[1, 1])
+            self.assertIn("error", result)
+            self.assertEqual(self.document.nodes, [])
+            self.assertFalse(self.node.calls)
+        result = self.run_command("draw", trial="Kept", code="M1 1 2 2; brush missing; M2 2 3 3")
+        self.assertEqual(result["completed_count"], 2)
+        self.assertEqual(result["trial_layer_id"], self.document.activeNode().uid)
+        self.assertFalse(result["retry_safe"])
+
+    def test_draw_batch_alias_and_native_view_coordinates(self):
+        result = self.run_command("batch", commands=[
+            {"action": "create_layer", "as": "ink", "params": {}},
+            {"action": "draw", "params": {"layer_id": "$ink", "code": "repeat 3 0 5 M0 10 Q10 0 20 10"}},
+        ])
+        self.assertEqual(result["completed_count"], 4)
+        self.assertEqual(len(self.document.activeNode().calls), 3)
+        self.assertNotIn("_png", result)
+        with tempfile.TemporaryDirectory() as directory:
+            self.executor.output_dir = directory
+            full = self.run_command("get_canvas", scale=.22)
+            self.assertEqual(full["mapping"], {"viewport": [0, 0, 160, 100], "coordinate_space": [35, 22]})
+            self.assertEqual(full["preview_size"], [35, 22])
+            crop = self.run_command("get_canvas_region", x=4, y=8, width=50, height=60, scale=2)
+            self.assertEqual(crop["mapping"], {"viewport": [4, 8, 50, 60], "coordinate_space": [100, 120]})
+            reflected = self.run_command("get_canvas", mirror=True, scale=.5)
+            self.assertEqual(reflected["preview_size"], [80, 50])
+            self.assertNotIn("mapping", reflected)
     def test_multi_path_expands_before_queue_and_maps_pressure(self):
         stroke = {"action": "stroke", "params": {"paths": [[[0, 0], [50, 50]], [[50, 50, .6], [100, 100]]]}}
         command = commands.prepare({"action": "batch", "params": {

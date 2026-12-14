@@ -84,8 +84,8 @@ def validate(action, params):
         return
     if type(params.get("mirror", False)) is not bool:
         raise PreviewError("mirror must be boolean")
+    _validate_scale(params.get("scale", 1))
     if action == "get_canvas_region":
-        _validate_scale(params.get("scale", 1))
         return
     mode = params.get("mode", "canvas")
     if mode not in ("canvas", "layers"):
@@ -311,6 +311,8 @@ def render(document, params, output_dir):
             image = _layers(document, params, result)
         else:
             image = _canvas(document, params, directory, reference, result)
+        if params.get("scale", 1) != 1:
+            image = region(image, False, params["scale"])
         image.setColorSpace(QColorSpace(QColorSpace.SRgb))
         staged = directory / "proof.png"
         if not image.save(str(staged), "PNG"):

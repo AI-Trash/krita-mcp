@@ -15,23 +15,11 @@ func TestStdio_whenBuiltBinary_allToolsRoundTrip(t *testing.T) {
 	if info.Name != "krita-mcp" || info.Version != "parity-test" || !strings.Contains(info.Description, "abc123") {
 		t.Fatalf("build metadata missing: %+v", info)
 	}
-	tools, err := session.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(tools.Tools) != len(toolArguments) {
-		t.Fatalf("tools=%d", len(tools.Tools))
-	}
-	for _, tool := range tools.Tools {
-		action := strings.TrimPrefix(tool.Name, "krita_")
-		arguments, exists := toolArguments[action]
-		if !exists {
-			t.Fatalf("unexpected tool %s", tool.Name)
-		}
+	for action, tc := range toolCases {
 		before := len(plugin.received())
-		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool.Name, Arguments: arguments})
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_" + tc.tool, Arguments: tc.args})
 		if err != nil || result.IsError {
-			t.Fatalf("%s: result=%+v error=%v", tool.Name, result, err)
+			t.Fatalf("%s: result=%+v error=%v", action, result, err)
 		}
 		requests := plugin.received()
 		if len(requests) != before+1 {
@@ -51,45 +39,36 @@ func TestStdio_whenBuiltBinary_allToolsRoundTrip(t *testing.T) {
 				t.Fatalf("wrong forwarding: %s", last.Body)
 			}
 		}
-		if !isLegacy(action) {
-			encoded, err := json.Marshal(result.StructuredContent)
-			if err != nil {
-				t.Fatal(err)
-			}
-			assertJSON(t, encoded, json.RawMessage(defaultReply))
+		encoded, err := json.Marshal(result.StructuredContent)
+		if err != nil {
+			t.Fatal(err)
 		}
+		assertJSON(t, encoded, json.RawMessage(defaultReply))
+		assertJSON(t, json.RawMessage(result.Content[0].(*mcp.TextContent).Text), json.RawMessage(defaultReply))
 	}
 }
 
-func TestContextScopeAndRouting(t *testing.T) {
+func TestContextRouting(t *testing.T) {
 	plugin := newPlugin(t)
 	session := connectMemory(t, plugin)
-	tools, err := session.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range tools.Tools {
-		for _, term := range []string{"context", "live GUI", "active layer", "brush", "color", "selection", "coordinate", "same name", "active document", "pixels", "layer tree", "properties", "history", "files", "No access control"} {
-			if !strings.Contains(tool.Description, term) {
-				t.Errorf("%s omits %q from context scope", tool.Name, term)
-			}
-		}
+	for _, tc := range toolCases {
+		toolName := "krita_" + tc.tool
 		var args map[string]json.RawMessage
-		if err := json.Unmarshal(toolArguments[strings.TrimPrefix(tool.Name, "krita_")], &args); err != nil {
+		if err := json.Unmarshal(tc.args, &args); err != nil {
 			t.Fatal(err)
 		}
 		args["context"] = json.RawMessage(`"../ink"`)
 		before := len(plugin.received())
-		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool.Name, Arguments: args})
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: toolName, Arguments: args})
 		if err != nil || result.IsError {
-			t.Fatalf("%s result=%+v error=%v", tool.Name, result, err)
+			t.Fatalf("%s result=%+v error=%v", toolName, result, err)
 		}
 		requests := plugin.received()[before:]
 		if len(requests) != 1 {
-			t.Fatalf("%s: requests=%v", tool.Name, requests)
+			t.Fatalf("%s: requests=%v", toolName, requests)
 		}
 		request := requests[0]
-		if tool.Name == "krita_health" {
+		if toolName == "krita_health" {
 			if request.Method != "GET" || request.Path != "/health" {
 				t.Fatalf("health route: %+v", request)
 			}
@@ -97,7 +76,7 @@ func TestContextScopeAndRouting(t *testing.T) {
 		}
 		var body struct{ Params struct{ Context string } }
 		if err := json.Unmarshal(request.Body, &body); err != nil || body.Params.Context != "../ink" || request.Path != "/" {
-			t.Errorf("%s lost or misrouted context: %+v", tool.Name, request)
+			t.Errorf("%s lost or misrouted context: %+v", toolName, request)
 		}
 	}
 }
@@ -108,7 +87,7 @@ func TestContextBatchErrorsPreventHTTP(t *testing.T) {
 	for _, child := range []string{`{"action":"context","params":{"operation":"list"}}`, `{"action":"undo","params":{"context":"ink"}}`} {
 		args := json.RawMessage(`{"context":"ink","commands":[{"action":"undo","params":{}},` + child + `]}`)
 		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_batch", Arguments: args})
-		if err != nil || result.IsError || !strings.Contains(result.Content[0].(*mcp.TextContent).Text, "index 1") || len(plugin.received()) != 0 {
+		if err != nil || !result.IsError || !strings.Contains(result.Content[0].(*mcp.TextContent).Text, "index 1") || len(plugin.received()) != 0 {
 			t.Fatalf("child=%s result=%+v error=%v", child, result, err)
 		}
 	}
@@ -118,19 +97,24 @@ func TestTools_whenInvalidInputs_preventHTTP(t *testing.T) {
 	plugin := newPlugin(t)
 	session := connectMemory(t, plugin)
 	for _, example := range []struct{ action, arguments string }{
-		{"stroke", `{"points":[[0,0],[1,1]],"pressure":2}`},
-		{"stroke", `{"points":[[0,0],[1,1]],"curve":"bezier"}`},
-		{"draw_shape", `{"shape":"line","x":0,"y":0,"line_width":2}`},
-		{"gradient_polygon", `{"points":[[0,0],[1,0],[0,1]],"color":"#000","gradient_end_color":"#fff","preserve_alpha":true}`},
-		{"health", `{"context":"\u3000"}`}, {"undo", `{"context":null}`},
-		{"set_color", `{"context":false,"color":"#fff"}`},
+		{"paint", `{"action":"stroke","points":[[0,0],[1,1]],"pressure":2}`},
+		{"paint", `{"action":"stroke","points":[[0,0],[1,1]],"curve":"bezier"}`},
+		{"paint", `{"action":"draw_shape","shape":"line","x":0,"y":0,"line_width":0}`},
+		{"paint", `{"action":"gradient_polygon","points":[[0,0],[1,0],[0,1]],"color":"#000","gradient_end_color":"#fff","preserve_alpha":true}`},
+		{"health", `{"context":"\u3000"}`}, {"document", `{"action":"undo","context":null}`},
+		{"brush", `{"action":"set_color","context":false,"color":"#fff"}`},
 		{"context", `{"operation":"get","coordinate_space":[100,200]}`},
 		{"context", `{"operation":"clone","name":"  "}`},
-		{"health", `{"extra":1}`}, {"new_canvas", `{"width":true}`},
-		{"set_layer_properties", `{"opacity":"0.5"}`},
-		{"get_canvas_region", `{"x":-1,"y":0,"width":2,"height":2}`},
-		{"get_canvas_region", `{"x":0,"y":0,"width":4001,"height":4000}`},
-		{"get_canvas_region", `{"x":0,"y":0,"width":1,"height":1,"layer_id":""}`},
+		{"health", `{"extra":1}`}, {"document", `{"action":"new_canvas","width":true}`},
+		{"layer", `{"action":"set_layer_properties","opacity":"0.5"}`},
+		{"layer", `{"action":"undo"}`}, {"document", `{"action":"undo","width":3}`},
+		{"paint", `{"action":"fill","params":{"x":1,"y":2}}`}, {"brush", `{}`},
+		{"paint", `{"action":"fill","x":1,"y":2,"async":true}`},
+		{"view", `{"region":[-1,0,2,2]}`}, {"view", `{"region":[0,0,4001,4000]}`},
+		{"view", `{"region":[0,0,1,1],"layer_id":""}`}, {"view", `{"scale":8.1}`},
+		{"view", `{"region":[0,0,2,2],"pixel":[1,1]}`}, {"view", `{"pixel":[1,1],"scale":2}`},
+		{"view", `{"pixel":[1.2,1]}`}, {"view", `{"region":[0,0,3]}`}, {"view", `{"pixel":[1,1],"x":1}`},
+		{"view", `{"x":0,"y":0,"width":1,"height":1}`},
 	} {
 		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_" + example.action, Arguments: json.RawMessage(example.arguments)})
 		if err != nil || !result.IsError {
@@ -146,11 +130,11 @@ func TestTools_whenPaintFails_returnsStructuredError(t *testing.T) {
 	plugin := newPlugin(t)
 	plugin.respond(500, `{"error":"No active layer"}`)
 	session := connectMemory(t, plugin)
-	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_fill", Arguments: toolArguments["fill"]})
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_paint", Arguments: toolCases["fill"].args})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text, ok := result.Content[0].(*mcp.TextContent); !ok || text.Text != `{"error":"No active layer"}` {
+	if text, ok := result.Content[0].(*mcp.TextContent); !result.IsError || !ok || text.Text != `{"error":"No active layer"}` {
 		t.Fatalf("result=%+v", result)
 	}
 }
@@ -160,7 +144,7 @@ func TestTools_whenGeneratedLayer_preservesAllMetadata(t *testing.T) {
 	detail := `{"status":"ok","mode":"generated_layer","layer_id":"new-layer","target_layer_id":"original-layer","independent_layer":true,"history":"native layer attachment","undo_steps_verified":false}`
 	plugin.respond(200, detail)
 	session := connectMemory(t, plugin)
-	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_gradient_polygon", Arguments: toolArguments["gradient_polygon"]})
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_paint", Arguments: toolCases["gradient_polygon"].args})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +159,7 @@ func TestPaintingFeedback(t *testing.T) {
 	plugin := newPlugin(t)
 	session := connectMemory(t, plugin)
 	plugin.respond(200, `{"ok":true,"_png":"iVBORw0KGgo="}`)
-	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_stroke", Arguments: json.RawMessage(`{"paths":[[[1,2],[3,4]],[[3,4],[5,6]]],"preview":{"region":[0,0,30,20],"scale":2}}`)})
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_paint", Arguments: json.RawMessage(`{"action":"stroke","paths":[[[1,2],[3,4]],[[3,4],[5,6]]],"preview":{"region":[0,0,30,20],"scale":2}}`)})
 	if err != nil || len(result.Content) != 2 {
 		t.Fatalf("%+v: %v", result, err)
 	}
@@ -201,7 +185,7 @@ func TestTools_whenLateBatchInvalid_returnsErrorWithoutHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.IsError || !strings.Contains(string(encoded), "index 1500") || len(plugin.received()) != 0 {
+	if !result.IsError || !strings.Contains(string(encoded), "index 1500") || len(plugin.received()) != 0 {
 		t.Fatalf("result=%s requests=%d", encoded, len(plugin.received()))
 	}
 }
@@ -217,7 +201,7 @@ func TestStdio_whenLargeBatch_keepsPayloadAndFailurePrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	requests := plugin.received()
-	if len(requests) != 1 {
+	if !result.IsError || len(requests) != 1 {
 		t.Fatalf("batch POST count=%d", len(requests))
 	}
 	assertJSON(t, requests[0].Body, json.RawMessage(`{"action":"batch","params":`+string(arguments)+`}`))

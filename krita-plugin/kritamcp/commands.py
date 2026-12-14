@@ -35,6 +35,7 @@ class Action(Enum):
     SET_COLOR = "set_color"
     SET_BRUSH = "set_brush"
     PREVIEW_BRUSH = "preview_brush"
+    DRAW = "draw"
     STROKE = "stroke"
     FILL = "fill"
     DRAW_SHAPE = "draw_shape"
@@ -127,7 +128,7 @@ DEFAULTS[Action.PREVIEW_BRUSH].update(scene="stroke", colors=None)
 DEFAULTS[Action.LIST_LAYERS].update(bounds=False)
 DEFAULTS[Action.CREATE_LAYER].update(locked=False, inherit_alpha=False, opacity=1)
 DEFAULTS[Action.SET_LAYER_PROPERTIES].update(locked=None, inherit_alpha=None)
-DEFAULTS[Action.GET_CANVAS].update(mirror=False, regions=None, columns=2, reference=None,
+DEFAULTS[Action.GET_CANVAS].update(mirror=False, scale=1, regions=None, columns=2, reference=None,
                                    mode="canvas", thumbnail_size=128, offset=0, limit=16)
 DEFAULTS[Action.GET_CANVAS_REGION].update(mirror=False, scale=1)
 for _action in (Action.SELECT_RECT, Action.SELECT_ELLIPSE, Action.SELECT_POLYGON, Action.SELECT_BY_ALPHA):
@@ -199,20 +200,21 @@ def preview_options(value):
         return None
     if value is True:
         return {"source": "canvas"}
-    if value in ("canvas", "layer"):
+    if value in ("canvas", "layer", "auto"):
         return {"source": value}
-    if not isinstance(value, dict) or set(value) - {"region", "scale", "layer_id"}:
-        raise CommandError("Expected canvas, layer or preview region")
+    if not isinstance(value, dict) or set(value) - {"region", "scale", "layer_id", "mirror", "overview"}:
+        raise CommandError("Expected auto, canvas, layer or preview region")
+    if any(type(value.get(key, False)) is not bool for key in ("mirror", "overview")):
+        raise CommandError("mirror and overview must be boolean")
     rect = value.get("region")
     if not isinstance(rect, list) or len(rect) != 4 or any(type(n) is not int for n in rect):
         raise CommandError("Expected integer preview region [x,y,w,h]")
     x, y, width, height = rect
-    scale = number(value.get("scale", 1), "scale", .1, 8)
+    number(value.get("scale", 1), "scale", .1, 8)
     if min(x, y) < 0 or max(x, y) > 1e9:
         raise CommandError("Invalid preview origin")
     from .preview import validate_dimensions
     validate_dimensions(width, height)
-    validate_dimensions(round(width * scale), round(height * scale))
     if "layer_id" in value:
         text(value["layer_id"], "layer_id")
     return {**value, "region": tuple(rect)}
@@ -264,19 +266,19 @@ def prepare(raw: Json, *, nested: bool = False, mapping=None, space=None, sizes=
         return management(context, supplied)
     mode = "summary"
     preview = None
-    if not nested and action in PAINT | {Action.LIST_LAYERS, Action.BATCH}:
+    if not nested and action in PAINT | {Action.LIST_LAYERS, Action.BATCH, Action.DRAW}:
         mode = supplied.pop("result_mode", mode)
         if mode not in ("summary", "full", "errors"):
             raise CommandError("Invalid result_mode")
-    if not nested and action in PAINT | {Action.BATCH}:
-        preview = preview_options(supplied.pop("preview", False))
+    if not nested and action in PAINT | {Action.BATCH, Action.DRAW}:
+        preview = preview_options(supplied.pop("preview", "auto" if action is Action.DRAW else False))
     if not nested and action in EXPORT:
         inline = supplied.pop("inline", True)
         if type(inline) is not bool:
             raise CommandError("inline must be boolean")
         if inline:
             preview = {"source": "export"}
-    if action in MAPPABLE or action is Action.BATCH:
+    if action in MAPPABLE or action in (Action.BATCH, Action.DRAW):
         sizes = supplied.pop("scale_brush_size", sizes)
         if type(sizes) is not bool:
             raise CommandError("scale_brush_size must be boolean")
@@ -295,6 +297,25 @@ def prepare(raw: Json, *, nested: bool = False, mapping=None, space=None, sizes=
     if preview and mapping:
         from .coordinates import geometry
         preview = geometry(preview, mapping, False)
+    if action is Action.DRAW:
+        from .drawing import compile_drawing
+        trial = text(supplied.pop("trial"), "trial") if "trial" in supplied else None
+        if trial and (nested or "layer_id" in supplied):
+            raise CommandError("trial requires a standalone draw without layer_id")
+        code = supplied.pop("code", None)
+        if not isinstance(code, str) or set(supplied) - {
+                "preset", "color", "size", "opacity", "flow", "eraser", "layer_id", "profile"}:
+            raise CommandError("draw needs code and supported brush options")
+        entries = compile_drawing(code, supplied)
+        if trial:
+            entries.insert(0, {"action": "create_layer", "params": {"name": trial}})
+        children = tuple(_prepare_one(Action(entry["action"]), entry["params"], mapping, space, sizes)
+                         for entry in entries)
+        _check_draw_budget(children)
+        if preview and preview.get("source") == "layer" and supplied.get("layer_id"):
+            preview = dict(preview, layer_id=supplied["layer_id"])
+        return Command(Action.BATCH, MappingProxyType({"trial": trial}), children, preview=preview,
+                       result_mode=mode, context=context, space=space, use_defaults=not (space or mapping))
     if action is Action.STROKE and "paths" in supplied:
         paths = supplied.pop("paths")
         if "points" in supplied or not isinstance(paths, list) or not paths:
@@ -324,6 +345,11 @@ def prepare(raw: Json, *, nested: bool = False, mapping=None, space=None, sizes=
                        space=space, context=context, use_defaults=not (space or mapping))
     command = _prepare_one(action, supplied, mapping, space, sizes)
     return replace(command, preview=preview, result_mode=mode, context=context) if preview or mode != "summary" or context != "default" else command
+
+
+def _check_draw_budget(children):
+    if sum(len(child.samples) - 1 if child.samples else 1 for child in children) > 16384:
+        raise CommandError("Drawing exceeds 16384 native steps; split it or use taper instead of pressure")
 
 
 def _prepare_one(action, supplied, mapping, space=None, sizes=False):
@@ -495,6 +521,11 @@ class BatchExecution:
     def __init__(self, executor: CommandExecutor, command: Command):
         self.executor = executor
         self.children = command.children
+        self.ink_bounds = None
+        if "trial" in command.params:
+            # Resolve document-relative pressure budgets before creating even a trial layer.
+            self.children = tuple(executor.resolve_geometry(child, command.context) for child in self.children)
+            _check_draw_budget(self.children)
         self.aliases = {}
         self.command = command
         self.results: list[Result] = []
@@ -516,8 +547,13 @@ class BatchExecution:
     def accept_context(self, document: Document, layer: Node | None, *, view: View | None = None) -> None:
         self.expected = BatchContext(document, self.expected.view if view is None else view, layer)
 
+    def trial_info(self):
+        if self.command.params.get("trial") and self.results:
+            return {"trial_layer_id": self.results[0]["layer_id"]}
+        return {}
+
     def failure(self, result: Result) -> Result:
-        return {"error": result["error"], "completed_count": len(self.results), "results": self.results,
+        return {**self.trial_info(), "error": result["error"], "completed_count": len(self.results), "results": self.results,
                 "failing_index": len(self.results), "failing_result": result, "atomic": False,
                 "retry_safe": False, "outcome_uncertain": result.get("outcome_uncertain", False)}
 
@@ -559,14 +595,16 @@ class BatchExecution:
                 results.append(compact)
             document = self.executor.app.activeDocument()
             active = document.activeNode() if document else None
-            result = {"status": "ok", "completed_count": len(self.results), "results": results,
+            result = {**self.trial_info(), "status": "ok", "completed_count": len(self.results), "results": results,
                       "active_layer_id": _node_id(active) if active else None,
                       "atomic": False, **({"warnings": warnings} if warnings else {})}
+            if "trial" in self.command.params:
+                result["native_calls"] = sum(row.get("native_calls", 0) for row in self.results)
             if self.aliases:
                 result["aliases"] = self.aliases
             if document and self.command.context != "default":
                 result["active_layer_id"] = self.executor.contexts.active_id(self.command.context)
-            return self.executor.with_preview(self.command, result)
+            return self.executor.with_preview(self.command, result, self.ink_bounds)
         return None
 
 
@@ -580,8 +618,27 @@ class CommandExecutor:
         from .contexts import ContextManager
         self.contexts = ContextManager(self)
 
+    def resolve_geometry(self, command, context):
+        space, sizes = command.space, command.sizes
+        if command.use_defaults:
+            space, sizes = self.contexts.defaults(context)
+        if not space or command.action not in MAPPABLE:
+            return replace(command, use_defaults=False) if command.use_defaults else command
+        document = self.document()
+        mapping = viewport([0, 0, document.width(), document.height()], list(space))
+        mapped = _prepare_one(command.action, command.params, mapping, sizes=sizes)
+        preview = command.preview
+        if preview and preview.get("region"):
+            from .coordinates import geometry
+            preview = geometry(preview, mapping, False)
+        return replace(mapped, preview=preview, context=context, alias=command.alias,
+                       result_mode=command.result_mode)
+
     def begin(self, command: Command, checkpoint: Callable[[], None]) -> Result | BatchExecution:
-        return BatchExecution(self, command) if command.is_batch else self.execute(command, checkpoint)
+        try:
+            return BatchExecution(self, command) if command.is_batch else self.execute(command, checkpoint)
+        except (CommandError, ValueError, RuntimeError) as error:
+            return {"error": str(error), "execution_started": False, "retry_safe": True}
 
     def execute(self, command: Command | Json, checkpoint: Callable[[], None] = lambda: None) -> Result:
         execution_started = False
@@ -604,15 +661,7 @@ class CommandExecutor:
                 if prepared.action in (Action.NEW_CANVAS, Action.OPEN_FILE) and prepared.context != "default":
                     self.contexts.defaults(prepared.context)
                 return result
-            if prepared.use_defaults:
-                space, sizes = self.contexts.defaults(prepared.context)
-                if space:
-                    prepared = replace(prepared, space=space, sizes=sizes)
-            if prepared.space:
-                document = self.document()
-                mapping = viewport([0, 0, document.width(), document.height()], list(prepared.space))
-                mapped = _prepare_one(prepared.action, prepared.params, mapping, sizes=prepared.sizes)
-                prepared = replace(mapped, preview=prepared.preview, space=prepared.space, context=prepared.context)
+            prepared = self.resolve_geometry(prepared, prepared.context)
             if prepared.context == "default":
                 return self.execute_current(prepared, checkpoint)
             batch = self.batch_context
@@ -634,13 +683,21 @@ class CommandExecutor:
                     "retry_safe": False if execution_started else True}
 
     def execute_current(self, prepared, checkpoint):
+        bounds = None
+        batch = self.batch_context
+        options = batch.command.preview if batch else prepared.preview
+        if options and options.get("source") == "auto" and prepared.action in PAINT:
+            from .preview import ink_bounds
+            bounds = ink_bounds(prepared.params, self.view().brushSize(), batch.ink_bounds if batch else None)
+            if batch:
+                batch.ink_bounds = bounds
         if prepared.action in PAINT and prepared.params["layer_id"] is not None:
             with self.paint_target(prepared.params["layer_id"]) as allowed:
                 result = self.dispatch(prepared, checkpoint)
                 if result.get("layer_id"):
                     allowed.append(self.layer(self.document(), result["layer_id"]))
-                return self.with_preview(prepared, result)
-        return self.with_preview(prepared, self.dispatch(prepared, checkpoint))
+                return self.with_preview(prepared, result, bounds)
+        return self.with_preview(prepared, self.dispatch(prepared, checkpoint), bounds)
 
     @contextmanager
     def paint_target(self, layer_id):
@@ -671,14 +728,17 @@ class CommandExecutor:
             if batch:
                 batch.accept_context(document, previous)
 
-    def with_preview(self, command, result):
+    def with_preview(self, command, result, bounds=None):
         options = command.preview
         if not options or "error" in result:
             return result
         try:
-            from .preview import inline_image
+            from .preview import feedback, inline_image
             if options.get("source") == "export":
-                return {**result, **inline_image(filename=result["path"])}
+                image = inline_image(filename=result["path"])
+                if "mapping" in result:
+                    result["mapping"]["coordinate_space"] = image["preview_size"]
+                return {**result, **image}
             document = self.document()
             if command.is_batch and command.use_defaults and options.get("region"):
                 space, _ = self.contexts.defaults(command.context)
@@ -697,8 +757,8 @@ class CommandExecutor:
             self.rgba_u8(source)
             if source.colorProfile() != SRGB_PROFILE:
                 raise CommandError("Inline previews require standard sRGB")
-            return {**result, **inline_image(document=document, node=node, region=options.get("region"),
-                                             scale=options.get("scale", 1))}
+            document.waitForDone()
+            return {**result, **feedback(document, node, options, bounds)}
         except (CommandError, OSError, RuntimeError, ValueError, TypeError) as error:
             # The paint already succeeded: callers must not replay it for a failed preview.
             return {**result, "preview_error": str(error), "retry_safe": False}
@@ -858,7 +918,6 @@ class CommandExecutor:
     def native_path(self, document, node, path, params, *, filled=False, outline=True):
         with self.brush(document, node, params):
             node.paintPath(path, "ForegroundColor" if outline else "None", "ForegroundColor" if filled else "None")
-            document.waitForDone()
         return {"status": "ok", "engine": "native", "mode": "path", "native_calls": 1,
                 "undo_steps": 1, "undo_steps_verified": False, "undo_steps_note": UNDO_STEPS_NOTE,
                 "fidelity_warning": None}
@@ -1141,8 +1200,8 @@ class CommandExecutor:
     def dispatch(self, command: Command, checkpoint: Callable[[], None]) -> Result:
         params = command.params
         match command.action:
-            case Action.BATCH:
-                raise CommandError("Batch must use execute")
+            case Action.BATCH | Action.DRAW:
+                raise CommandError("Drawing and batch execution require a prepared cursor")
             case Action.MODIFY_SELECTION:
                 from .studio import modify
                 return modify(self.document(), params)
@@ -1244,15 +1303,21 @@ class CommandExecutor:
                 return {"status": "ok", "path": params["path"]}
             case Action.GET_CANVAS:
                 from .preview import export_preview
-                if params["mirror"] or params["regions"] or params["reference"] or params["mode"] == "layers":
+                document = self.document()
+                sheet = params["regions"] or params["reference"] or params["mode"] == "layers"
+                if params["mirror"] or sheet or params["scale"] != 1:
                     from .proof import render
-                    return render(self.document(), params, self.output_dir)
-                result = export_preview(self.document(), params["filename"], output_dir=self.output_dir,
-                                        show_grid=params["show_grid"], grid_spacing=params["grid_spacing"],
-                                        diff_with_reference=params["diff_with_reference"])
+                    result = render(document, params, self.output_dir)
+                else:
+                    result = export_preview(document, params["filename"], output_dir=self.output_dir,
+                                            show_grid=params["show_grid"], grid_spacing=params["grid_spacing"],
+                                            diff_with_reference=params["diff_with_reference"])
+                if not sheet and not params["mirror"]:
+                    result["mapping"] = {"viewport": [0, 0, document.width(), document.height()],
+                                         "coordinate_space": [result["width"], result["height"]]}
                 return {"status": "ok", **result}
             case Action.GET_CANVAS_REGION:
-                from .preview import export_region
+                from .preview import export_region, attach_mapping
                 document = self.document()
                 document.waitForDone()
                 layer_id = params["layer_id"]
@@ -1262,6 +1327,8 @@ class CommandExecutor:
                 if source.colorProfile() != SRGB_PROFILE:
                     raise CommandError("Region previews require standard sRGB; use get_canvas for other profiles")
                 result = export_region(document, node, output_dir=self.output_dir, **params)
+                if not params["mirror"]:
+                    attach_mapping(result, [params[k] for k in ("x", "y", "width", "height")])
                 return {"status": "ok", **result}
             case Action.GET_COLOR_AT:
                 document = self.document()

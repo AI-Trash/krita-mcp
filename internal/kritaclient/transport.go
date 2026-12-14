@@ -88,7 +88,7 @@ func (c *Client) Send(ctx context.Context, command Command) Object {
 	}
 	client := c.ordinary
 	switch command.action {
-	case "batch":
+	case "batch", "draw":
 		client = c.batch
 	case "stroke":
 		var shape struct{ Paths json.RawMessage }
@@ -138,7 +138,7 @@ func (c *Client) request(client *http.Client, request *http.Request) Object {
 		return result
 	}
 	if _, failed := result["error"]; (response.StatusCode < 200 || response.StatusCode >= 300) && !failed {
-		result = ErrorResult(fmt.Sprintf("Krita returned HTTP %d", response.StatusCode))
+		result["error"], _ = json.Marshal(fmt.Sprintf("Krita returned HTTP %d", response.StatusCode))
 		result["outcome_unknown"] = json.RawMessage(fmt.Sprint(request.Method == http.MethodPost))
 	}
 	return result

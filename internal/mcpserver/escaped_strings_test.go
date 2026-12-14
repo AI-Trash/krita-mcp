@@ -13,7 +13,7 @@ func TestTools_whenEscapedBezierInvalid_preventsAllHTTP(t *testing.T) {
 	for _, example := range []struct {
 		action, arguments string
 	}{
-		{"stroke", stroke},
+		{"paint", `{"action":"stroke",` + stroke[1:]},
 		{"batch", `{"commands":[` + strings.Repeat(`{"action":"undo","params":{}},`, 1500) + `{"action":"stroke","params":` + stroke + `}]}`},
 	} {
 		t.Run(example.action, func(t *testing.T) {
@@ -26,7 +26,7 @@ func TestTools_whenEscapedBezierInvalid_preventsAllHTTP(t *testing.T) {
 			if len(plugin.received()) != 0 {
 				t.Fatal("invalid escaped Bezier reached HTTP")
 			}
-			if len(result.Content) != 1 {
+			if !result.IsError || len(result.Content) != 1 {
 				t.Fatalf("result=%+v", result)
 			}
 			text, ok := result.Content[0].(*mcp.TextContent)
@@ -43,8 +43,8 @@ func TestTools_whenEscapedBezierInvalid_preventsAllHTTP(t *testing.T) {
 func TestTools_whenEscapedBezierValid_forwardsCanonicalStrings(t *testing.T) {
 	plugin := newPlugin(t)
 	session := connectMemory(t, plugin)
-	arguments := json.RawMessage(`{"points":[[0,0],[0,10],[10,10],[10,0]],"curve":"\u0062ezier","color":"\u0023fff"}`)
-	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_stroke", Arguments: arguments})
+	arguments := json.RawMessage(`{"action":"stroke","points":[[0,0],[0,10],[10,10],[10,0]],"curve":"\u0062ezier","color":"\u0023fff"}`)
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_paint", Arguments: arguments})
 	if err != nil {
 		t.Fatal(err)
 	}

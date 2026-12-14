@@ -28,7 +28,7 @@ func TestTools_whenCallCancelled_cancelsPluginContext(t *testing.T) {
 	defer cancel()
 	finished := make(chan error, 1)
 	go func() {
-		_, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "krita_batch", Arguments: toolArguments["batch"]})
+		_, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "krita_batch", Arguments: toolCases["batch"].args})
 		finished <- err
 	}()
 	<-started

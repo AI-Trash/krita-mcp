@@ -61,7 +61,7 @@ func TestRejectAmbiguousOrInvalidPathsBeforeSending(t *testing.T) {
 		`{"points":[[0,0],[1,1]],"viewport":[0,0,0,100]}`,
 		`{"points":[[0,0],[1,1]],"preview":{"region":[0,0,5000,5000]}}`,
 	} {
-		if _, err := ParseTool("stroke", json.RawMessage(args)); err == nil {
+		if _, err := Parse("stroke", json.RawMessage(args)); err == nil {
 			t.Errorf("accepted %s", args)
 		}
 	}
@@ -116,14 +116,14 @@ func TestDeferredCoordinatesAndBatchAliases(t *testing.T) {
 			{"action":"duplicate_layer","params":{"layer_id":"$ink_1","parent_id":"$group","above_id":"$ink_1"},"as":"copy"},
 			{"action":"transform_layer","params":{"layer_id":"$copy","translate":[-3,4]}},
 			{"action":"modify_selection","params":{"operation":"move","x":0,"y":-1}}
-		],"preview":{"region":[0,0,20,30],"coordinate_space":[50,50]}
+		],"preview":{"region":[0,0,20,30],"mirror":false,"overview":true}
 	}`)
 	batch, err := ParseTool("batch", args)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertJSON(t, batch.Params(), args)
-	stroke, err := ParseTool("stroke", json.RawMessage(`{"coordinate_space":[10,20],"points":[[0,0],[10,20]]}`))
+	stroke, err := ParseTool("paint", json.RawMessage(`{"action":"stroke","coordinate_space":[10,20],"points":[[0,0],[10,20]]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestContextCoordinateDefaults(t *testing.T) {
 	// A stored coordinate space can satisfy both viewport requirements. The
 	// explicit false must survive as an override even inside a named batch.
 	params := json.RawMessage(`{"context":"ink","viewport":[0,0,20,20],"scale_brush_size":false,
-		"preview":{"region":[0,0,10,10],"viewport":[1,1,10,10]},
+		"preview":{"region":[0,0,10,10],"scale":2},
 		"commands":[{"action":"select_rect","params":{"x":1,"y":1,"width":2,"height":2,"viewport":[0,0,10,10]}}]}`)
 	command, err := ParseTool("batch", params)
 	if err != nil {
@@ -167,6 +167,22 @@ func TestContextNames(t *testing.T) {
 
 func TestInvalidStudioParameters(t *testing.T) {
 	for _, tc := range []struct{ action, params string }{
+		{"draw", `{}`}, {"draw", `{"code":" \n "}`}, {"draw", `{"code":3}`},
+		{"draw", `{"code":"M 0 1 L 1 2","profile":"other"}`}, {"draw", `{"code":"M 0 1 L 1 2","layer_id":"A","trial":"Ink"}`},
+		{"draw", `{"code":"M 0 1 L 1 2","trial":" "}`}, {"draw", `{"code":"M 0 1 L 1 2","async":1}`},
+		{"draw", `{"code":"M 0 1 L 1 2","request_id":"\u3000"}`}, {"draw", `{"code":"M 0 1 L 1 2","request_id":"` + strings.Repeat("x", 129) + `"}`},
+		{"stroke", `{"points":[[1,1],[2,2]],"preview":{"region":[0,0,1,2],"viewport":[0,0,10,10]}}`},
+		{"clear", `{"preview":{"region":[0,0,1,2],"coordinate_space":[10,10]}}`},
+		{"clear", `{"preview":{"region":[0,0,1,2],"scale_brush_size":true}}`},
+		{"job", `{"operation":"list","request_id":"a"}`}, {"job", `{"operation":"list","job_id":"x"}`},
+		{"job", `{"operation":"cancel"}`}, {"job", `{"operation":"status","job_id":"a","request_id":"x"}`},
+		{"job", `{"operation":"result","job_id":"a","context":"x"}`}, {"job", `{"operation":"status","job_id":"a","timeout_ms":0}`},
+		{"job", `{"operation":"wait","request_id":"id","timeout_ms":20001}`}, {"job", `{"operation":"wait","job_id":"a","timeout_ms":-1}`},
+		{"batch", `{"commands":[{"action":"job","params":{"operation":"list"}}]}`},
+		{"batch", `{"commands":[{"action":"draw","params":{"code":"M 0 1 L 1 2","trial":"Ink"}}]}`},
+		{"batch", `{"commands":[{"action":"draw","params":{"code":"M 0 1 L 1 2","dry_run":false}}]}`},
+		{"batch", `{"commands":[{"action":"draw","params":{"code":"M 0 1 L 1 2","request_id":"x"}}]}`},
+		{"batch", `{"commands":[{"action":"stroke","params":{"points":[[0,1],[1,2]],"async":false}}]}`},
 		{"transform_layer", `{"layer_id":"a"}`},
 		{"transform_layer", `{"translate":[0.5,1]}`},
 		{"transform_layer", `{"scale":[1,0]}`},
@@ -196,7 +212,7 @@ func TestInvalidStudioParameters(t *testing.T) {
 		{"batch", `{"commands":[{"action":"create_layer","params":{"parent_id":"$later"}}]}`},
 		{"batch", `{"commands":[{"action":"create_layer","params":{},"as":"a"},{"action":"create_layer","params":{},"as":"a"}]}`},
 	} {
-		if _, err := ParseTool(tc.action, json.RawMessage(tc.params)); err == nil {
+		if _, err := Parse(tc.action, json.RawMessage(tc.params)); err == nil {
 			t.Errorf("accepted %s %s", tc.action, tc.params)
 		}
 	}

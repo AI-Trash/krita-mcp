@@ -12,16 +12,13 @@ MCP client -> krita-mcp (Go stdio binary) -> loopback HTTP -> Krita Python plugi
 ```
 
 - `cmd/krita-mcp/`: standalone Go entrypoint (`krita-mcp` for stdio MCP, `krita-mcp --version` for build info).
-- `internal/mcpserver/`: 40 `krita_` MCP tool registrations, schemas, and legacy string or structured JSON result formatting.
+- `internal/mcpserver/`: 11 MCP tools with structured results and inline PNGs.
 - `internal/kritaclient/`: strict Go command/batch validation and single-attempt loopback `net/http` transport.
 - `krita-plugin/kritamcp/`: HTTP handoff and native painting on Krita's GUI thread,
   geometry preparation, generated polygon layers and selection masking, and preview export.
 
-Version 0.8.0 adds per-document [painting contexts](#painting-contexts). Update the Python
-plugin and Go server together and refresh client tool discovery.
-External Python server modules (`server.py`, `krita_mcp`, `krita_client`, and
-`requirements.txt`) were intentionally removed in favor of the standalone Go binary.
-No model calls are made by the server, and no API keys are required.
+Version 0.9.0 changes the tool surface. Update the Python plugin and Go binary together,
+restart Krita and refresh tool discovery. No model calls or API keys are required.
 
 ## Installation
 
@@ -29,7 +26,7 @@ End users who extract a prebuilt `krita-mcp_<VERSION>_<OS>_<ARCH>.tar.zst` relea
 archive do not need external Python or Go installed. Extract the `krita-mcp`
 executable (`krita-mcp.exe` on Windows) and install the Krita plugin separately.
 A mutable development [snapshot release](https://github.com/AI-Trash/krita-mcp/releases/tag/snapshot)
-is available. Stable release publication is still pending. Building from source
+is available. Building from source
 requires Go 1.25+ (tested with Go 1.26.1).
 
 Use a Krita build exposing native `Node.paintPath` and `Node.paintLine`. Those APIs
@@ -103,7 +100,7 @@ For Claude Desktop or another stdio MCP client, pass the absolute executable pat
 
 The server communicates with the plugin using `POST /` and
 `{"action": "stroke", "params": {...}}`. `GET /health` and `GET /info` report
-plugin health/version and capabilities; the current base plugin version is `0.8.0`.
+plugin health/version and capabilities; the current base plugin version is `0.9.0`.
 The HTTP bridge rejects every request carrying an `Origin` header and requires
 `Content-Type: application/json` for command POSTs. Browser access is not supported.
 These restrictions do not authenticate callers: local processes remain
@@ -121,81 +118,112 @@ may not inherit variables set only in an unrelated terminal.
 
 ## Tools
 
-All tools accept an optional `context` string. By default, coordinates are canvas pixels with origin at the top-left, x rightward and y
-downward. Stroke and polygon coordinates accept finite fractional numbers;
-selection rectangles and sampled pixels use integers. Hex colors are `#RGB`,
-`#RRGGBB`, or Qt's **`#AARRGGBB`** (alpha first, not CSS RGBA ordering).
-Explicit hex colors and sampled RGB values use standard sRGB; generated whole
-rasters are converted from standard sRGB to the document ICC profile. Raw pixel
-operations still require RGBA/U8. When a generated operation omits its color,
-the foreground is read as a managed color, not assumed to use the monitor profile.
-Operations on a document are rejected if that same document has multiple views;
-views of other documents are allowed.
+Use **krita_draw** for a few strokes, look at the returned PNG, then send the next
+visual decision. Use **krita_view** to reframe, **krita_batch** to combine operations
+and **krita_job** to track longer work. MCP results are structured objects. On
+errors, inspect the completed prefix before deciding whether more painting is safe.
+Grouped tools take a flat `action` and only that action's fields. Batch entries instead
+use `{action, params, as?}` with the same action names.
 
-| Tool | Parameters / Behavior |
-|------|-----------------------|
-| `krita_context` | Manage [painting contexts](#painting-contexts): required `operation`; optional `context`, `name` (clone destination), `layer_id`, `coordinate_space`, `scale_brush_size` |
-| `krita_health` | Check plugin connectivity; validates `context` but does not access document state |
-| `krita_new_canvas` | `width=800, height=600, name='New Canvas', background='#1a1a2e'`; color only on Background, transparent paint layer active |
-| `krita_set_color` | `color`: set foreground |
-| `krita_set_brush` | `preset, exact_match, size, opacity, flow, rotation, eraser`: change native settings |
-| `krita_stroke` | `points or paths, pressure=1, size=None, color=None, opacity=None, smooth=True, curve=None, taper_start=0, taper_end=0, preserve_alpha=False` |
-| `krita_fill` | `x, y, radius=50`: filled circle, **not** flood fill |
-| `krita_draw_shape` | `shape, x, y, width=100, height=100, fill=True, stroke=False, x2=None, y2=None`; rectangle/ellipse/line |
-| `krita_fill_polygon` | `points, color=None, smooth=True, feather=0, preserve_alpha=False` |
-| `krita_gradient_polygon` | `points, color, gradient_end_color, gradient_type='linear', direction=0, smooth=True, feather=0, preserve_alpha=False` |
-| `krita_create_layer` | `name='Paint Layer', blending_mode='normal', parent_id, above_id`; creates and activates a paint layer |
-| `krita_create_group` | `name='Group', parent_id, above_id`; creates and activates an empty group |
-| `krita_move_layer` | `layer_id, parent_id` required; optional `above_id` for reordering in the destination |
-| `krita_duplicate_layer` | `layer_id` required; optional `name, parent_id, above_id`; deep copy including children |
-| `krita_ungroup` | `layer_id` required; lift unlocked paint/group children in order, then remove the group |
-| `krita_set_layer_properties` | `layer_id=None, name=None, opacity=None, visible=None, blending_mode=None, preserve_alpha=None`; None properties unchanged |
-| `krita_list_layers` | `active` and `[uuid,name,optionalProperties]` rows. `result_mode:"full"` for named fields and root UUID |
-| `krita_set_active_layer` | `layer_id`: activate an existing layer |
-| `krita_delete_layer` | Required nonempty string `layer_id`: remove the identified layer and its contents; return `deleted_layer_id` and nullable `active_layer_id` |
-| `krita_merge_down` | Required nonempty string `layer_id`: merge into the layer immediately below; return a new `layer_id`/`active_layer_id` and the input `merged_layer_id` |
-| `krita_select_rect` | `x, y, width, height`: replace selection with rectangle |
-| `krita_select_ellipse` | `x, y, width, height`: replace selection with ellipse |
-| `krita_select_polygon` | `points, smooth=False`: replace selection with closed polygon |
-| `krita_select_by_alpha` | `threshold=1`: active-layer byte alpha, range **1..255** |
-| `krita_deselect` | Clear selection using native `setSelection(None)` |
-| `krita_fill_selection` | `erase=False, color=None, preserve_alpha=False`: native active-layer fill; requires selection |
-| `krita_get_current_brush` | Read preset, size, opacity, flow, rotation and eraser mode |
-| `krita_preview_brush` | Render a native sample in a temporary view; brush options plus `color` and `filename` (default `brush.png`) |
-| `krita_get_canvas` | `filename='canvas.png', show_grid=False, grid_spacing=100, diff_with_reference=None` |
-| `krita_get_canvas_region` | `x, y, width, height, layer_id=None, filename='region.png'`: preview a canvas rectangle or a single layer/group projection |
-| `krita_save` | `path`: `.kra` document save or image export |
-| `krita_open_file` | `path`: open supported existing document/image |
-| `krita_get_color_at` | `x, y`: sample document projection |
-| `krita_list_brushes` | `filter='', limit=20`: list presets by partial name |
-| `krita_undo` / `krita_redo` | Request one native history step |
-| `krita_clear` | `color='#1a1a2e'`: native active-layer fill, respecting selection/opacity/alpha lock |
-| `krita_batch` | `commands`: one or more `{action, params}` entries, no total-count ceiling; sequential and **non-atomic** |
+| Tool | Actions or direct arguments |
+|---|---|
+| `krita_health` | Plugin health and version, not a document check |
+| `krita_document` | `new_canvas` (width, height, name, background), `open_file` or `save` (path), `undo`, `redo` |
+| `krita_draw` | `code`, optional brush defaults, `trial`, preview and mapping |
+| `krita_view` | Whole canvas by default, `region:[x,y,w,h]` for a crop, `pixel:[x,y]` for a color, or sheets and comparisons |
+| `krita_paint` | `stroke` (points or paths), `fill` (circle), `draw_shape`, `fill_polygon`, `gradient_polygon`, `clear` |
+| `krita_layer` | `list_layers`, `create_layer`, `create_group`, `set_active_layer`, `set_layer_properties`, `move_layer`, `duplicate_layer`, `transform_layer`, `merge_down`, `ungroup`, `delete_layer` |
+| `krita_selection` | `select_rect`, `select_ellipse`, `select_polygon`, `select_by_alpha`, `modify_selection`, `fill_selection`, `deselect` |
+| `krita_brush` | `list_brushes`, `get_current_brush`, `set_brush`, `set_color`, `preview_brush` |
+| `krita_context` | Manage per-document [painting contexts](#painting-contexts) with `operation` |
+| `krita_batch` | Sequential, non-atomic `commands`, including `draw`; no nested batches, job or context management |
+| `krita_job` | `operation`: list, status, wait, result, cancel |
 
-Painting and previews return structured data. Legacy control tools such as save
-and undo return text; a requested history step is not a verified history change.
-Both MCP schema validation and Go argument parsing validate inputs before sending
-any HTTP request: invalid top-level tool arguments return an MCP tool error
-(`isError: true`), while invalid batch child commands return a structured
-`{"error": "..."}` object without contacting Krita.
+Coordinates are canvas pixels from the top left, x right and y down. Hex colors use
+`#RGB`, `#RRGGBB` or Qt's alpha-first `#AARRGGBB`. Use one view per document.
+New canvases start on a transparent paint layer above the background. Use absolute
+local paths and save to a fresh `.kra` to keep layers. Save an image extension for export.
 
-Use the lowercase hyphenated UUIDs from `krita_list_layers` for layer, parent
-and sibling references, without braces or Qt wrappers.
-Use `parent_id` to place a node at the top of a group or `"root"` for the document
-root (`root_id` in the listing). An optional `above_id` inserts directly above that
-sibling. When creating or copying, omit the parent to infer it from the sibling;
-omit both for placement above the active layer or copy source. Moves and ungrouping
-can require multiple undo steps and are **not atomic**: save first and inspect the
-tree after failure. Ungrouping removes group-level visibility, opacity and blending;
-it does not bake them into the children. Group masks cannot be lifted.
-Deleting the active layer selects an available fallback; `active_layer_id` is
-null if no active layer remains. Merging replaces layer identities with a new
-UUID and activates the merged layer. Use the returned `layer_id` or refresh
-`krita_list_layers` before addressing the merged layer again; the old UUIDs are
-no longer valid. Both tools require an explicit ID, reject extra arguments, and
-can be used as `delete_layer` and `merge_down` batch actions. A batch cannot
-substitute a previous result's new UUID into a later command: split dependent
-work into another call after receiving the merge result.
+## Draw, inspect, refine
+
+```json
+{"name":"krita_document","arguments":{"action":"new_canvas","width":960,"height":720,"background":"#fffefa"}}
+```
+
+```json
+{"name":"krita_draw","arguments":{"trial":"Arcs","code":"ink #19344c 5; path arc M180 200 Q240 90 330 190; taper use arc; ink #cb5638 2; repeat 4 0 7 taper use arc 1 0 0 1 0 14"}}
+```
+
+- Separate statements with newlines or semicolons. Absolute `M x y` starts a path;
+  mix `L x y`, `Q cx cy x y` and `C ax ay bx by x y`. Extra pairs are straight lines.
+- `ink #RRGGBB size [opacity]`, `brush preset name` and `profile flat|hair|lash|ink|ribbon`
+  last for the rest of this call or until changed. Top-level defaults: `preset`,
+  `color`, `size`, `opacity`, `flow`, `eraser`, `profile` and `layer_id`.
+- Ordinary paths use the native brush. Non-flat profiles use segmented pressure;
+  `taper M...` makes a variable-width filled outline in one native call (requires size,
+  defaults to hair). `fill M...` closes and fills a contour. Both fills use color and
+  target, not brush texture; disable erasing and use unit opacity and flow.
+- `path name M...` stores geometry only for this call. `use name [a b c d e f]` applies
+  `(x,y) -> (ax+cy+e,bx+dy+f)`. Prefix a path or use with `repeat N dx dy` for N
+  translated copies including the original. Repetition precedes fill/taper.
+- `trial:"name"` creates a real, editable paint layer before painting. Use it only on
+  standalone draw without `layer_id`. Keep it, or hide it via `krita_layer` with
+  `action:"set_layer_properties"`, the returned `trial_layer_id` as `layer_id` and
+  `visible:false`. This is not a sandbox or a rollback. Trial creation counts as a step.
+- A draw accepts up to 131072 characters, 1024 expanded paths, 65536 output points
+  and 16384 prepared native steps. Each pressure path is limited to 1024 native
+  calls. Use taper for a solid ink silhouette, or split at a visual decision.
+
+Standalone draw uses `preview:"auto"`: one framed PNG, plus a small overall image for
+local work. Framing estimates the area from path controls and pen width, **not**
+changed pixels. For an exact crop use `preview:{"region":[60,40,200,100],"scale":2,"overview":true}`.
+Use `preview:false` to omit images or `"canvas"` / `"layer"` to choose a projection.
+Structured paint and batches default to no preview; set it on the outer call.
+
+```json
+{"name":"krita_view","arguments":{"region":[100,80,300,200],"scale":2}}
+```
+
+For an unmirrored single image copy **both fields of the returned mapping** into
+the next call. For instance, if the crop above came back at 600 by 400:
+
+```json
+{"name":"krita_draw","arguments":{"viewport":[100,80,300,200],"coordinate_space":[600,400],"scale_brush_size":true,"code":"ink #273548 4; taper M100 125 C200 30 310 60 460 144"}}
+```
+
+The mapping belongs to the main image, never the overview. Do not reuse it after
+resizing or switching documents. Mirror and sheet previews omit it. Brush sizes
+stay in canvas pixels unless `scale_brush_size:true` (geometric mean of axis scales).
+Use `coordinate_space` alone to target the whole canvas. `scale` on a view scales
+the exported PNG, including whole-canvas views; the inline image is capped at
+1536 pixels on its longer side. `inline:false` on view returns file metadata only.
+A `preview_error` does not undo painting. Request a fresh view, never replay the paint.
+
+## Jobs and recovery
+
+```json
+{"name":"krita_draw","arguments":{"code":"ink #225e83 2; repeat 24 0 6 M20 20 L110 70","async":true,"request_id":"weave-01"}}
+```
+
+```json
+{"name":"krita_job","arguments":{"operation":"wait","request_id":"weave-01","timeout_ms":5000}}
+```
+
+- Standalone draw, batch and structured stroke accept `dry_run:true` for static
+  validation and `command_count`, `path_count` and `step_count` without GUI execution.
+  It cannot check live brush availability, layer state or the eventual canvas scale.
+- Use `async:true` to enqueue and return, or supply `request_id` alone to wait synchronously
+  with a recoverable record. Choose a new ID (1–128 characters) per intended edit.
+  The same ID and payload reuse the original job across clients. Changed content
+  conflicts. A dropped connection does not mean that the drawing stopped.
+- Give exactly one of `job_id` or `request_id` for status, result, cancel or wait
+  (0–20000 ms). List accepts an optional context filter. Job queries bypass the
+  painting queue. Wait and result include terminal results and previews. Inspect
+  `state`, `completed_count` and `elapsed_ms`. Cancellation stops between steps and
+  leaves completed work in place. Do not resubmit a failed prefix under a new ID.
+- Records are local to the live plugin. Terminal retention is bounded by 15 minutes
+  and 128 jobs; result payloads share a 64 MiB budget. After eviction or a restart,
+  inspect the document before submitting again. No persistent exactly-once guarantee.
 
 ## Painting contexts
 
@@ -255,20 +283,20 @@ numbers `[width,height]` and a boolean; explicit call options, including `false`
 override stored defaults without changing them.
 
 If a saved layer UUID disappears, for example after another agent merges layers,
-painting must not silently move to the GUI's active layer. Use `krita_list_layers`
-to find a valid UUID, then `krita_set_active_layer` with the affected `context`
+painting must not silently move to the GUI's active layer. Use `krita_layer` (`action:"list_layers"`)
+to find a valid UUID, then `krita_layer` (`action:"set_active_layer"`) with the affected `context`
 or `krita_context` with `operation:"update"` and `layer_id`. Use `reset` instead
 if you want to discard that context's painting settings.
 
 ## Native editing
 
-- `krita_list_brushes` accepts category blender, smudge, deform, wet, pencil, ink, texture or airbrush.
+- `krita_brush` (`action:"list_brushes"`) accepts category blender, smudge, deform, wet, pencil, ink, texture or airbrush.
   Matches are name hints, not engine metadata. Preview scenes: stroke, pressure (constant vs ramp),
   blend, smudge, erase and deform (top before, bottom after). Optional colors set two swatches
   or the grid background and lines. The scene selects a test pattern, not the preset.
 - To push an existing contour, find a candidate with `{"category":"deform"}`, then try
-  `krita_preview_brush` with e.g. `{"scene":"deform","preset":"v) Distort Move","exact_match":true,"size":56}`.
-  Look for bent lines, not extra paint. Use the exact tested preset with `krita_stroke` on a
+  `krita_brush` (`action:"preview_brush"`) with e.g. `{"scene":"deform","preset":"v) Distort Move","exact_match":true,"size":56}`.
+  Look for bent lines, not extra paint. Use the exact tested preset with `krita_paint` (`action:"stroke"`) on a
   duplicate containing pixels, without taper or pressure to preserve path continuity.
   This uses the brush engine, not the Liquify transform tool.
 - create_layer accepts opacity, inherit_alpha and locked. Use set_layer_properties to edit
@@ -292,52 +320,29 @@ if you want to discard that context's painting settings.
 {"action":"create_layer","as":"light","params":{"name":"Light","parent_id":"$hair","inherit_alpha":true}}]}
 ```
 
-## Compact painting protocol
+## Structured painting
 
-Use one of `points` or `paths`. Each path is an independent native stroke, not a
-connected polyline. This example draws two strokes with the same brush and
-returns a 200×200 image of the work area:
+Use `krita_paint` with `action:"stroke"` and exactly one of `points` or `paths`.
+Each path is independent. Use `layer_id` for a temporary target. For transparent
+removal use `krita_selection` with `action:"fill_selection", erase:true`, a nonempty
+selection and unlocked alpha. A clear fills with color; it does not erase.
 
 ```json
-{
-  "name": "krita_stroke",
-  "arguments": {
-    "size": 2.5, "color": "#286874",
-    "paths": [[[100, 400], [700, 200]], [[100, 480], [700, 280]]],
-    "viewport": [700, 200, 100, 100], "coordinate_space": [1000, 1000],
-    "preview": {"region": [700, 200, 100, 100], "scale": 2}
-  }
-}
+{"name":"krita_batch","arguments":{"commands":[
+  {"action":"create_layer","as":"mark","params":{"name":"Marks"}},
+  {"action":"draw","params":{"layer_id":"$mark","code":"ink #296874 3; M30 50 Q50 10 90 50"}},
+  {"action":"stroke","params":{"layer_id":"$mark","paths":[[[34,58],[79,58]],[[38,66],[73,66]]]}}
+],"preview":"auto"}}
 ```
 
-- coordinate_space [width,height] maps to the current canvas or an optional viewport
-  [x,y,w,h]. Batch defaults apply to paths, shapes, selections, transformations and
-  preview rectangles. scale_brush_size=true also scales explicit sizes, line widths,
-  feather and radii by the geometric mean of axis scales. Outputs are canvas pixels.
-- Paint operations accept a target paint `layer_id` and restore the prior active
-  layer. A generated polygon still creates a separate layer above its target.
-- On a paint call or batch, `result_mode` defaults to `summary`. Ordinary success
-  is `{"ok":true}`. Batches report `completed`, `active` on success, and sparse
-  `results:[[index,data],...]` for queries, new IDs and other meaningful results.
-  `errors` omits successful batch data. `full` includes diagnostics. For a failing
-  batch, `failed` is zero-based. Counts and indexes refer to **expanded paths**,
-  including inside batches. The failing command may itself have drawn partially.
-- Summary and errors omit the fixed undo estimate note, not fidelity warnings.
-- Pass output options only to the outer call. Paint calls and batches send no
-  image by default. Request `preview:"canvas"`, `"layer"` (active layer at the
-  end, or the temporary target on a single stroke), or `{region:[x,y,w,h],
-  scale:2,layer_id:...}` (scale and layer ID optional). Bounds are in canvas
-  pixels, scale 0.1–8. These projections require standard sRGB RGBA/U8.
-- Image content is a PNG capped at 1536 pixels on the long side. A
-  `preview_error` does **not** mean painting failed; never replay the paint
-  automatically. Standalone canvas, region and brush exports include image
-  content by default; use `inline:false` to receive only export metadata.
-- Use `krita_fill_selection` with `erase:true` for transparent removal. It requires
-  a nonempty selection and unlocked alpha. Do not combine with color or alpha lock.
+Default `result_mode:"summary"` reports completed steps and sparse results. Use
+`"errors"` to omit successful rows or `"full"` for diagnostics. Indexes are zero-based
+and refer to expanded steps, not source lines. A failure may have drawn part of
+the failing step. Never retry a mutation just because feedback was interrupted.
 
 ## Native Stroke and Polygon Semantics
 
-Brush options also apply temporarily to `krita_stroke`. Size accepts fractional pixels;
+Brush options also apply temporarily to `krita_paint` (`action:"stroke"`). Size accepts fractional pixels;
 flow and opacity are 0..1, rotation is in degrees (-360..360), eraser is boolean.
 Use `exact_match=true` for case-sensitive preset names instead of partial matching.
 The current brush query reports native values (Krita may round or normalize them).
@@ -392,7 +397,7 @@ are `normal`, `multiply`, `screen`, `add`, and `overlay`. Layer opacity is 0..1;
 
 ## Previews, Batches and Limits
 
-`krita_get_canvas` returns `path`, `width`, `height`, and optional separate
+`krita_view` returns `path`, `width`, `height`, and optional separate
 `diff_path`/`reference_path`. Filename must be a PNG basename; a suffixless name
 gains `.png`. A grid is applied to the exported **copy**, never document pixels.
 Grid spacing is an integer 8..32768 pixels. Reference images must match canvas
@@ -400,19 +405,16 @@ dimensions. Diff compares ungridded 8-bit sRGB RGBA: black is identical; red sho
 maximum channel error (minimum visible intensity 48). Untagged references are
 assumed sRGB. Source documents and reference images are protected from overwrite.
 
-`krita_get_canvas_region` reads only the requested rectangle at native resolution.
+`krita_view` with `region` reads only the requested rectangle at native resolution.
 Use integer canvas coordinates, positive dimensions and a PNG basename. The rectangle
 must fit inside the canvas; preview limits apply to the rectangle, not the whole canvas.
 It returns `path`, `x`, `y`, `width`, `height` and `layer_id` (null for the canvas).
-Pass an ID from `krita_list_layers` to read that node's projection without changing
+Pass an ID from `krita_layer` (`action:"list_layers"`) to read that node's projection without changing
 visibility, selection or focus. This is not a simulation of compositing over other
 layers. Use distinct filenames for multiple previews. Region reads require standard
-sRGB (`sRGB-elle-V2-srgbtrc.icc`) RGBA/U8; use `krita_get_canvas` for other profiles.
+sRGB (`sRGB-elle-V2-srgbtrc.icc`) RGBA/U8; use `krita_view` for other profiles.
 
-Both client and plugin validate all batch payloads before mutation. Submit the
-complete batch in one `action="batch"`, `params.commands` request: there is no
-total command-count or aggregate work budget, client-side chunking, job API, or
-automatic retry. Only the plugin schedules incremental execution on Krita's main
+Both client and plugin validate all batch payloads before mutation. Only the plugin schedules incremental execution on Krita's main
 thread. Requests wake the GUI through a queued Qt signal instead of polling.
 Each turn runs one child before yielding, without interleaving other requests.
 An unexpected document, view or layer change stops the batch and reports its
@@ -431,13 +433,13 @@ omitted when there are none. Failure results and single-command responses keep
 their original warning fields. Generated layers becoming active are expected
 batch context changes; unrelated document/view/layer changes still stop a batch.
 
-Batches and multi-path strokes have **no HTTP read timeout**, so long native work can finish.
+Draws, batches and multi-path strokes have **no HTTP read timeout**, so long native work can finish.
 Their connect and write timeouts stay finite (120 seconds).
 Client export/save (`get_canvas`, `get_canvas_region` and `save`) timeouts are **120 seconds**, ordinary
 commands **30 seconds**, and `health`/`info` **5 seconds**. These Go HTTP client
 timeouts are fixed per command category, with no connection-pool wait limit or
 runtime timeout override.
-Batches and multi-path strokes have no plugin queue deadline; non-batch requests retain a bounded
+Draws, batches and multi-path strokes have no plugin queue deadline; non-batch requests retain a bounded
 admission deadline. The queue holds at most 32 pending requests. A queued operation
 can be cancelled before execution; an already executing operation may have an
 **unknown outcome**. Neither timeouts nor HTTP transport failures are automatically
@@ -452,88 +454,11 @@ patches/selections/new canvases have a 4M-pixel budget; several BGRA images and
 selection masks can coexist in memory. Previews allow 16M pixels, 32768 pixels
 per side, 128 MiB encoded images and 2048 grid lines. Native undo/redo requests
 return `history_verified=False`: an enabled QAction does not prove history
-changed. Their string tools say "Undo requested; history change unverified" or
-"Redo requested; history change unverified". Pressure operations may need multiple steps, and
-generated layers are not one atomic painting transaction. Save checkpoints.
-
-## Examples
-
-MCP clients invoke tools by `name` and JSON `arguments`:
-
-```json
-{
-  "name": "krita_new_canvas",
-  "arguments": {
-    "width": 800,
-    "height": 600,
-    "background": "#ffffff"
-  }
-}
-```
-
-```json
-{
-  "name": "krita_stroke",
-  "arguments": {
-    "points": [[60.5, 180, 0.2], [160, 90, 0.9], [300, 180, 0.4]],
-    "pressure": 0.8,
-    "smooth": true,
-    "taper_start": 0.15,
-    "taper_end": 0.25,
-    "color": "#345678",
-    "preserve_alpha": false
-  }
-}
-```
-
-```json
-{
-  "name": "krita_gradient_polygon",
-  "arguments": {
-    "points": [[340, 240], [660, 240], [560, 460]],
-    "color": "#ef9950",
-    "gradient_end_color": "#246080",
-    "gradient_type": "linear",
-    "direction": 90,
-    "smooth": true,
-    "feather": 8
-  }
-}
-```
-
-```json
-{
-  "name": "krita_get_canvas",
-  "arguments": {
-    "filename": "progress.png",
-    "show_grid": true,
-    "grid_spacing": 100,
-    "diff_with_reference": "/Users/you/krita-mcp-output/reference.png"
-  }
-}
-```
-
-Batch action names **omit** `krita_` and each entry includes `params`:
-
-```json
-{
-  "name": "krita_batch",
-  "arguments": {
-    "commands": [
-      {"action": "set_color", "params": {"color": "#226688"}},
-      {"action": "stroke", "params": {"points": [[40, 40], [140, 80]], "smooth": true}},
-      {"action": "get_canvas", "params": {"filename": "batch.png"}}
-    ]
-  }
-}
-```
+changed. Pressure operations may need multiple steps. Save checkpoints.
 
 ## Versioning and Releases
 
-The root [`version`](version) file holds a single-line stable SemVer base (`0.8.0`,
-without a `v` prefix or prerelease/build suffix). The development
-[snapshot prerelease](https://github.com/AI-Trash/krita-mcp/releases/tag/snapshot)
-has been published; stable release publication is still pending.
+The root [`version`](version) file holds a stable SemVer base (`0.9.0`, without a `v` prefix).
 
 - **`main` (stable releases)**: Pushing to `main` publishes `v<VERSION>` as a
   non-prerelease using `andelf/nightly-release`, as in LavaFishing. Reusing a

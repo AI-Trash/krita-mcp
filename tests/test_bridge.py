@@ -6,7 +6,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
-from threading import Event, Thread, get_ident
+from threading import Barrier, BoundedSemaphore, Event, Thread, get_ident
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -139,6 +139,38 @@ class SignalledQueue(bridge.CommandQueue):
         return request
 
 
+class Steps:
+    def __init__(self, count, *, fail=None, paint=None):
+        self.count = count
+        self.fail = fail
+        self.paint = paint
+        self.results = []
+
+    def step(self, checkpoint):
+        if len(self.results) == self.fail:
+            return {"error": "paint failed", "failing_index": self.fail,
+                    "completed_count": self.fail, "results": self.results, "atomic": False}
+        if self.paint:
+            self.paint()
+        checkpoint()
+        self.results.append({"painted": True})
+        if len(self.results) == self.count:
+            return {"completed_count": self.count, "results": self.results, "_png": "cG5n"}
+
+    def stop(self):
+        return {"error": "shutting down", "completed_count": len(self.results),
+                "failing_result": {"error": "shutting down"}, "results": self.results}
+
+
+def drawing(raw):
+    def child(action):
+        return SimpleNamespace(action=SimpleNamespace(value=action))
+
+    if raw["action"] == "stroke":
+        return child("stroke")
+    return SimpleNamespace(is_batch=True, children=[child("create_layer"), child("stroke"), child("fill_polygon")])
+
+
 class HttpTests(unittest.TestCase):
     def setUp(self):
         self.queue = SignalledQueue()
@@ -168,6 +200,166 @@ class HttpTests(unittest.TestCase):
             return response.status, json.loads(response.read())
         finally:
             connection.close()
+
+    def post(self, action, **params):
+        return self.request("POST", "/", json.dumps({"action": action, "params": params}))
+
+    def job(self, operation, **params):
+        return self.post("job", operation=operation, **params)
+
+    def test_dry_run_validates_without_submitting_or_reserving_id(self):
+        commands = [{"action": "create_layer"}, {"action": "draw", "params": {"code": "lines"}}]
+        with patch.object(self.server, "prepare", side_effect=drawing) as prepare:
+            status, plan = self.post("batch", commands=commands, dry_run=True, request_id="proof", **{"async": True})
+            prepare.assert_called_once_with({"action": "batch", "params": {"commands": commands}})
+            self.assertEqual(status, 200)
+            self.assertTrue(plan["dry_run"])
+            self.assertEqual((plan["command_count"], plan["step_count"], plan["path_count"]), (2, 3, 2))
+            self.assertEqual(self.job("list"), (200, {"jobs": []}))
+            self.assertFalse(self.queue.arrived.is_set())
+            prepare.side_effect = bridge.CommandError("Bad path")
+            self.assertEqual(self.post("draw", dry_run=True)[0], 400)
+
+    def test_invalid_controls_and_queries_never_reach_prepare(self):
+        invalid = [{"async": 0}, {"dry_run": "false"}, {"request_id": None},
+                   {"request_id": ""}, {"request_id": "x" * 129}, {"request_id": 1}]
+        with patch.object(self.server, "prepare") as prepare:
+            for params in invalid:
+                self.assertEqual(self.post("draw", **params)[0], 400)
+            for key, value in (("async", False), ("dry_run", True), ("request_id", "id")):
+                child = {"action": "stroke", "params": {key: value}}
+                self.assertEqual(self.post("batch", commands=[child])[0], 400)
+                self.assertEqual(self.post("undo", **{key: value})[0], 400)
+            for value in (-1, 20001, 1.5, True):
+                self.assertEqual(self.job("wait", job_id="a", timeout_ms=value)[0], 400)
+            self.assertEqual(self.job("status", request_id="id", job_id="a")[0], 400)
+            self.assertEqual(self.job("cancel")[0], 400)
+            self.assertEqual(self.job("list", job_id="a")[0], 400)
+            self.assertEqual(self.job("result", request_id="missing")[0], 404)
+            prepare.assert_not_called()
+        self.assertFalse(self.queue.arrived.is_set())
+
+    def test_sync_reconnect_and_canonical_replay_share_terminal_image(self):
+        self.server.prepare = drawing
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(self.post, "stroke", request_id="proof", color="blue", size=2)
+            self.assertTrue(self.queue.arrived.wait(2))
+            status, pending = self.post("stroke", size=2, color="blue", request_id="proof", **{"async": True})
+            self.assertEqual((status, pending["state"]), (200, "queued"))
+            self.assertEqual(self.post("stroke", request_id="proof", size=3, color="blue")[0], 409)
+            self.queue.process_one(lambda *_: {"status": "ok", "_png": "cG5n"})
+            status, result = future.result(2)
+        self.assertEqual((status, result["state"], result["_png"]), (200, "completed", "cG5n"))
+        self.assertEqual(result["job_id"], pending["job_id"])
+        self.assertEqual(self.job("result", job_id=pending["job_id"]), (200, result))
+        self.assertEqual(self.job("wait", request_id="proof", timeout_ms=0), (200, result))
+        self.assertEqual(self.post("stroke", request_id="proof", size=2, color="blue"), (200, result))
+        self.assertNotIn("_png", self.job("status", request_id="proof")[1])
+        self.assertFalse(self.queue.queue)
+
+    def test_competing_submissions_with_same_id_enqueue_once(self):
+        barrier = Barrier(2)
+
+        def prepare(raw):
+            barrier.wait(2)
+            return drawing(raw)
+
+        self.server.prepare = prepare
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: self.post("draw", request_id="same", **{"async": True}), range(2)))
+        self.assertEqual([status for status, _ in results], [200, 200])
+        self.assertEqual(results[0][1]["job_id"], results[1][1]["job_id"])
+        self.assertEqual(len(self.queue.queue), 1)
+
+    def test_queued_cancellation_is_terminal_and_context_scoped(self):
+        self.server.prepare = drawing
+        params = {"async": True, "request_id": "a", "context": "left"}
+        self.post("draw", **params)
+        self.assertEqual(self.job("list", context="right")[1]["jobs"], [])
+        status, cancelled = self.job("cancel", request_id="a")
+        self.assertEqual((status, cancelled["state"]), (200, "cancelled"))
+        self.assertEqual(self.job("list", context="left")[1]["jobs"], [cancelled])
+        self.assertEqual(self.post("draw", **params), (200, cancelled))
+        calls = []
+        self.queue.process_one(lambda *_: calls.append("ran"))
+        self.assertFalse(calls)
+        self.assertEqual(self.job("result", request_id="a")[1]["completed_count"], 0)
+
+    def test_running_cancel_waits_for_child_boundary_without_rollback(self):
+        self.server.prepare = drawing
+        self.post("draw", request_id="a", **{"async": True})
+        during = []
+
+        def paint():
+            during.append(self.job("cancel", request_id="a")[1])
+
+        steps = Steps(3, paint=paint)
+        self.queue.process_one(lambda *_: steps)
+        self.assertEqual(during[0]["state"], "running")
+        self.assertTrue(during[0]["cancel_requested"])
+        result = self.job("result", request_id="a")[1]
+        self.assertEqual((result["state"], result["completed_count"]), ("cancelled", 1))
+        self.assertFalse(result["retry_safe"])
+        self.assertEqual(result["results"], [{"painted": True}])
+        self.assertIn("cancelled", result["failing_result"]["error"])
+        self.assertFalse(self.queue.process_one(lambda *_: steps))
+
+    def test_cancel_between_ticks_never_starts_next_child(self):
+        self.server.prepare = drawing
+        _, job = self.post("draw", **{"async": True})
+        steps = Steps(3)
+        self.queue.process_one(lambda *_: steps)
+        self.job("cancel", job_id=job["job_id"])
+        self.queue.process_one(lambda *_: steps)
+        result = self.job("result", job_id=job["job_id"])[1]
+        self.assertEqual((result["state"], result["completed_count"]), ("cancelled", 1))
+        self.assertEqual(steps.results, [{"painted": True}])
+
+    def test_wait_does_not_block_progress_queries_or_hide_failure(self):
+        self.server.prepare = drawing
+        self.post("draw", request_id="a", **{"async": True})
+        steps = Steps(3, fail=1)
+        self.queue.process_one(lambda *_: steps)
+        status, partial = self.job("wait", request_id="a", timeout_ms=0)
+        self.assertEqual((status, partial["state"], partial["completed_count"]), (200, "running", 1))
+        self.server.wait_slots = BoundedSemaphore(1)
+        entered = Event()
+        request = self.queue.active
+        original = request.snapshot
+
+        def snapshot(**kwargs):
+            if kwargs.get("timeout"):
+                entered.set()
+            return original(**kwargs)
+
+        with patch.object(request, "snapshot", side_effect=snapshot), ThreadPoolExecutor(max_workers=1) as pool:
+            waiting = pool.submit(self.job, "wait", request_id="a", timeout_ms=1500)
+            self.assertTrue(entered.wait(1))
+            self.assertEqual(self.job("wait", request_id="a", timeout_ms=10)[0], 503)
+            self.assertEqual(self.job("status", request_id="a")[1]["completed_count"], 1)
+            self.queue.process_one(lambda *_: steps)
+            status, result = waiting.result(2)
+        self.assertEqual((status, result["state"], result["error"]), (500, "failed", "paint failed"))
+        self.assertEqual((result["completed_count"], result["failing_index"]), (1, 1))
+        self.assertIsNone(request.command)
+        self.assertIsNone(request.batch)
+
+    def test_results_expire_by_budget_count_and_age_not_active_work(self):
+        self.server.prepare = drawing
+        with patch.object(bridge, "MAX_RESULT_BYTES", 256), patch.object(bridge, "MAX_FINISHED", 1):
+            params = {"async": True, "request_id": "old"}
+            _, old = self.post("stroke", **params)
+            self.queue.process_one(lambda *_: {"_png": "a" * 1024})
+            self.assertIn("evicted", self.job("result", request_id="old")[1]["error"])
+            self.assertEqual(self.post("stroke", **params)[1]["job_id"], old["job_id"])
+            self.assertFalse(self.queue.queue)
+            self.post("stroke", request_id="new", **{"async": True})
+            self.queue.process_one(lambda *_: {})
+            self.assertEqual(self.job("status", request_id="old")[0], 404)
+            self.post("stroke", request_id="active", **{"async": True})
+            with patch.object(bridge, "JOB_TTL", 0):
+                self.assertEqual(self.job("status", request_id="new")[0], 404)
+                self.assertEqual(self.job("status", request_id="active")[1]["state"], "queued")
 
     def test_health_and_info_are_real_http_and_loopback_only(self):
         status, health = self.request("GET", "/health")

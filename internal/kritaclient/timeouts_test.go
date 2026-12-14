@@ -50,8 +50,8 @@ func TestTimeoutPolicy_whenNormalSlowHealthAndBatch(t *testing.T) {
 	}
 }
 
-func TestSend_whenResponseStalls_onlyBatchWaits(t *testing.T) {
-	for _, action := range []string{"undo", "save", "get_canvas", "get_canvas_region", "batch"} {
+func TestSend_whenResponseStalls_drawAndBatchWait(t *testing.T) {
+	for _, action := range []string{"undo", "save", "get_canvas", "get_canvas_region", "batch", "draw"} {
 		t.Run(action, func(t *testing.T) {
 			release := make(chan struct{})
 			started := make(chan struct{})
@@ -75,6 +75,9 @@ func TestSend_whenResponseStalls_onlyBatchWaits(t *testing.T) {
 			if action == "batch" {
 				params = json.RawMessage(`{"commands":[{"action":"undo","params":{}}]}`)
 			}
+			if action == "draw" {
+				params = json.RawMessage(`{"code":"M 0 0 L 1 1"}`)
+			}
 			command, err := Parse(action, params)
 			if err != nil {
 				t.Fatal(err)
@@ -82,11 +85,11 @@ func TestSend_whenResponseStalls_onlyBatchWaits(t *testing.T) {
 			finished := make(chan Object, 1)
 			go func() { finished <- client.Send(t.Context(), command) }()
 			<-started
-			if action == "batch" {
+			if action == "batch" || action == "draw" {
 				select {
 				case result := <-finished:
 					close(release)
-					t.Fatalf("batch prematurely completed: %s", result)
+					t.Fatalf("%s prematurely completed: %s", action, result)
 				case <-time.After(30 * time.Millisecond):
 				}
 				close(release)

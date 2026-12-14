@@ -14,11 +14,8 @@ func TestLayerCommands_whenInvalidLayerID_rejectBeforeTransport(t *testing.T) {
 			{"object", `{"layer_id":{}}`}, {"extra", `{"layer_id":"layer-1","extra":true}`},
 		} {
 			t.Run(action+"/"+example.name, func(t *testing.T) {
-				for _, parse := range []func(string, json.RawMessage) (Command, error){Parse, ParseTool} {
-					_, err := parse(action, json.RawMessage(example.params))
-					if err == nil {
-						t.Fatalf("accepted %s", example.params)
-					}
+				if _, err := Parse(action, json.RawMessage(example.params)); err == nil {
+					t.Fatalf("accepted %s", example.params)
 				}
 				_, err := Parse("batch", json.RawMessage(`{"commands":[{"action":"`+action+`","params":`+example.params+`}]}`))
 				if err == nil {
@@ -34,7 +31,7 @@ func TestLayerCommands_whenExplicitLayerID_preserveSingleAndBatchPayloads(t *tes
 		t.Run(action, func(t *testing.T) {
 			params := json.RawMessage(`{"layer_id":"{12345678-1234-1234-1234-123456789abc}"}`)
 			want := json.RawMessage(`{"action":"` + action + `","params":` + string(params) + `}`)
-			command, err := ParseTool(action, params)
+			command, err := ParseTool("layer", json.RawMessage(`{"action":"`+action+`","layer_id":"{12345678-1234-1234-1234-123456789abc}"}`))
 			if err != nil {
 				t.Fatal(err)
 			}

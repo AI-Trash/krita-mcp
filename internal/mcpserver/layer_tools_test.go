@@ -8,36 +8,18 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestStdio_whenLayerToolsDiscovered_exposesExplicitContracts(t *testing.T) {
-	plugin := newPlugin(t)
-	session := connectBinary(t, plugin, buildBinary(t))
-	tools, err := session.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixtures := map[string]json.RawMessage{
-		"krita_delete_layer": json.RawMessage(`{"type":"object","properties":{"layer_id":{"type":"string","minLength":1},"context":{"type":"string","minLength":1,"maxLength":64,"pattern":"\\S","default":"default"}},"required":["layer_id"],"additionalProperties":false}`),
-		"krita_merge_down":   json.RawMessage(`{"type":"object","properties":{"layer_id":{"type":"string","minLength":1},"context":{"type":"string","minLength":1,"maxLength":64,"pattern":"\\S","default":"default"}},"required":["layer_id"],"additionalProperties":false}`),
-	}
-	for _, tool := range tools.Tools {
-		if schema, exists := fixtures[tool.Name]; exists {
-			assertSchema(t, tool.InputSchema, schema)
-			assertSchema(t, tool.OutputSchema, json.RawMessage(`{"type":"object"}`))
-			delete(fixtures, tool.Name)
-		}
-	}
-	if len(fixtures) != 0 {
-		t.Fatalf("missing tools: %v", fixtures)
-	}
-}
-
 func TestLayerTools_whenInvalidArguments_preventHTTP(t *testing.T) {
 	plugin := newPlugin(t)
 	session := connectMemory(t, plugin)
 	for _, action := range []string{"delete_layer", "merge_down"} {
 		for _, arguments := range []string{`{}`, `{"layer_id":""}`, `{"layer_id":null}`, `{"layer_id":1}`, `{"layer_id":true}`, `{"layer_id":[]}`, `{"layer_id":{}}`, `{"layer_id":"layer-1","extra":1}`} {
 			t.Run(action+"/"+arguments, func(t *testing.T) {
-				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_" + action, Arguments: json.RawMessage(arguments)})
+				var args map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(arguments), &args); err != nil {
+					t.Fatal(err)
+				}
+				args["action"] = json.RawMessage(`"` + action + `"`)
+				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_layer", Arguments: args})
 				if err != nil || !result.IsError {
 					t.Fatalf("result=%+v error=%v", result, err)
 				}
@@ -56,7 +38,7 @@ func TestLayerTools_whenInvalidArguments_preventHTTP(t *testing.T) {
 				if err := json.Unmarshal(encoded, &detail); err != nil {
 					t.Fatal(err)
 				}
-				if result.IsError || len(detail["error"]) == 0 {
+				if !result.IsError || len(detail["error"]) == 0 {
 					t.Fatalf("batch result=%s", encoded)
 				}
 			})
@@ -78,7 +60,7 @@ func TestStdio_whenLayerMutation_preservesIDsAndHTTPPayload(t *testing.T) {
 		t.Run(example.name, func(t *testing.T) {
 			plugin.respond(200, example.reply)
 			before := len(plugin.received())
-			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_" + example.action, Arguments: toolArguments[example.action]})
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_layer", Arguments: toolCases[example.action].args})
 			if err != nil || result.IsError {
 				t.Fatalf("result=%+v error=%v", result, err)
 			}
@@ -117,7 +99,7 @@ func TestStdio_whenLayerBatch_preservesWarningsAndUniqueQueryData(t *testing.T) 
 			plugin.respond(example.status, example.reply)
 			before := len(plugin.received())
 			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_batch", Arguments: arguments})
-			if err != nil || result.IsError {
+			if err != nil || result.IsError != (example.status >= 400) {
 				t.Fatalf("result=%+v error=%v", result, err)
 			}
 			requests := plugin.received()

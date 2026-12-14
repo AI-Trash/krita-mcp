@@ -40,6 +40,39 @@ func (e *ValidationError) Error() string { return e.Field + ": " + e.Reason }
 
 func invalid(field, reason string) error { return &ValidationError{field, reason} }
 
+func (s *Schema) validateFields(fields Object) error {
+	if s.AdditionalProperties != nil && !*s.AdditionalProperties {
+		for name := range fields {
+			if _, ok := s.Properties[name]; !ok {
+				return invalid(name, "unknown parameter")
+			}
+		}
+	}
+	for name, property := range s.Properties {
+		value, exists := fields[name]
+		if !exists {
+			if property.Default != nil {
+				value = property.Default
+			} else if slices.Contains(s.Required, name) {
+				return invalid(name, "required")
+			} else {
+				continue
+			}
+		}
+		parsed, err := property.parse(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		if bytes.Equal(parsed, []byte("null")) {
+			delete(fields, name)
+		} else {
+			fields[name] = parsed
+		}
+	}
+
+	return nil
+}
+
 func (s *Schema) parse(raw json.RawMessage) (json.RawMessage, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(s.AnyOf) > 0 {
@@ -56,33 +89,8 @@ func (s *Schema) parse(raw json.RawMessage) (json.RawMessage, error) {
 		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
 			return nil, invalid("value", "expected object")
 		}
-		if s.AdditionalProperties != nil && !*s.AdditionalProperties {
-			for name := range fields {
-				if _, ok := s.Properties[name]; !ok {
-					return nil, invalid(name, "unknown parameter")
-				}
-			}
-		}
-		for name, property := range s.Properties {
-			value, exists := fields[name]
-			if !exists {
-				if property.Default != nil {
-					value = property.Default
-				} else if slices.Contains(s.Required, name) {
-					return nil, invalid(name, "required")
-				} else {
-					continue
-				}
-			}
-			parsed, err := property.parse(value)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", name, err)
-			}
-			if bytes.Equal(parsed, []byte("null")) {
-				delete(fields, name)
-			} else {
-				fields[name] = parsed
-			}
+		if err := s.validateFields(fields); err != nil {
+			return nil, err
 		}
 		return json.Marshal(fields)
 	case "array":
@@ -99,14 +107,12 @@ func (s *Schema) parse(raw json.RawMessage) (json.RawMessage, error) {
 				item = s.PrefixItems[index]
 			}
 			if item != nil {
-				parsed, err := item.parse(value)
-				if err != nil {
+				if _, err := item.parse(value); err != nil {
 					return nil, fmt.Errorf("index %d: %w", index, err)
 				}
-				values[index] = parsed
 			}
 		}
-		return json.Marshal(values)
+		return raw, nil
 	case "string":
 		var value string
 		if bytes.Equal(raw, []byte("null")) || json.Unmarshal(raw, &value) != nil {
@@ -164,10 +170,12 @@ func (s *Schema) parse(raw json.RawMessage) (json.RawMessage, error) {
 }
 
 // JSON Schema uses Unicode whitespace; Go's regexp \s is ASCII only.
-var contextName = &Schema{
-	Type: "string", MinLength: 1, MaxLength: 64, Pattern: `\S`,
-	pattern: regexp.MustCompile(`[^[:space:]\p{Z}\x{85}\x1c-\x1f]`),
+func nonblank(maxLength int) *Schema {
+	return &Schema{Type: "string", MinLength: 1, MaxLength: maxLength, Pattern: `\S`,
+		pattern: regexp.MustCompile(`[^[:space:]\p{Z}\x{85}\x1c-\x1f]`)}
 }
+
+var contextName = nonblank(64)
 
 func matching(pattern string) *Schema {
 	return &Schema{Type: "string", Pattern: pattern, pattern: regexp.MustCompile(pattern)}
@@ -186,7 +194,7 @@ func defaulted(schema *Schema, value string) *Schema {
 }
 
 func nullable(schema *Schema) *Schema {
-	return &Schema{AnyOf: []*Schema{schema, {Type: "null"}}, Default: json.RawMessage("null")}
+	return &Schema{AnyOf: []*Schema{schema, {Type: "null"}}}
 }
 
 func enumeration(values ...string) *Schema { return &Schema{Type: "string", Enum: values} }

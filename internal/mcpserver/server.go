@@ -3,9 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/AI-Trash/krita-mcp/internal/kritaclient"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -13,60 +11,48 @@ import (
 
 func New(implementation *mcp.Implementation, client *kritaclient.Client) *mcp.Server {
 	server := mcp.NewServer(implementation, nil)
-	for action, description := range descriptions {
-		tool := &mcp.Tool{Name: "krita_" + action, Description: description + contextScope, InputSchema: kritaclient.InputSchema(action)}
-		words := strings.Split(tool.Name, "_")
-		for index, word := range words {
-			words[index] = strings.ToUpper(word[:1]) + word[1:]
-		}
-		tool.Title = strings.Join(words, " ")
-		if isLegacy(action) {
-			tool.OutputSchema = json.RawMessage(`{"type":"object","properties":{"result":{"type":"string"}},"required":["result"],"x-fastmcp-wrap-result":true}`)
-		} else {
-			tool.OutputSchema = json.RawMessage(`{"type":"object","additionalProperties":{}}`)
-		}
+	for name, description := range descriptions {
+		tool := &mcp.Tool{Name: "krita_" + name, Description: description, InputSchema: kritaclient.InputSchema(name), OutputSchema: json.RawMessage(`{"type":"object"}`)}
 		server.AddTool(tool, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			command, err := kritaclient.ParseTool(action, request.Params.Arguments)
+			command, err := kritaclient.ParseTool(name, request.Params.Arguments)
 			if err != nil {
-				var childError *kritaclient.BatchError
-				if errors.As(err, &childError) {
-					return structured(kritaclient.ErrorResult(err.Error()))
-				}
-				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil
+				return structured(kritaclient.ErrorResult(err.Error()))
 			}
-			var result kritaclient.Object
-			if action == "health" {
-				result = client.Health(ctx)
-			} else {
-				result = client.Send(ctx, command)
+			if name == "health" {
+				return structured(client.Health(ctx))
 			}
-			if isLegacy(action) {
-				text := legacyText(command, result)
-				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}, StructuredContent: struct {
-					Result string `json:"result"`
-				}{text}}, nil
-			}
-			return structured(result)
+			return structured(client.Send(ctx, command))
 		})
 	}
 	return server
 }
 
 func structured(result kritaclient.Object) (*mcp.CallToolResult, error) {
-	var png []byte
-	if raw, ok := result["_png"]; ok {
-		delete(result, "_png")
+	content := []mcp.Content{nil}
+	for _, key := range []string{"_png", "_overview_png"} {
+		raw, ok := result[key]
+		if !ok {
+			continue
+		}
+		delete(result, key)
+		var png []byte
 		if err := json.Unmarshal(raw, &png); err != nil {
-			return nil, fmt.Errorf("decode preview: %w", err)
+			message := fmt.Sprintf("decode %s: %v", key, err)
+			field := "error"
+			if result[field] != nil {
+				field = "preview_error"
+			}
+			result[field], _ = json.Marshal(message)
+			continue
+		}
+		if len(png) > 0 {
+			content = append(content, &mcp.ImageContent{MIMEType: "image/png", Data: png})
 		}
 	}
 	encoded, err := json.Marshal(result)
 	if err != nil {
 		return nil, err
 	}
-	content := []mcp.Content{&mcp.TextContent{Text: string(encoded)}}
-	if len(png) > 0 {
-		content = append(content, &mcp.ImageContent{MIMEType: "image/png", Data: png})
-	}
-	return &mcp.CallToolResult{Content: content, StructuredContent: result}, nil
+	content[0] = &mcp.TextContent{Text: string(encoded)}
+	return &mcp.CallToolResult{Content: content, StructuredContent: result, IsError: result["error"] != nil}, nil
 }

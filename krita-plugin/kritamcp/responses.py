@@ -36,7 +36,8 @@ def summarize(command, result):
     if command.action is Action.LIST_LAYERS:
         return compact_layers(result)
     reply = {"ok": not failed}
-    for key in ("_png", "preview_size", "preview_error", "retry_safe", "outcome_uncertain", "execution_started"):
+    for key in ("_png", "preview_size", "_overview_png", "overview_size", "mapping", "trial_layer_id",
+                "preview_error", "retry_safe", "outcome_uncertain", "execution_started"):
         if key in result:
             reply[key] = result[key]
     warnings = [note for note in result.get("warnings", ()) if note != UNDO_STEPS_NOTE]
@@ -44,6 +45,8 @@ def summarize(command, result):
         if result.get("aliases"):
             reply["aliases"] = result["aliases"]
         reply["completed"] = result["completed_count"]
+        if "native_calls" in result:
+            reply["native_calls"] = result["native_calls"]
         if "active_layer_id" in result:
             reply["active"] = result["active_layer_id"]
         if failed:
