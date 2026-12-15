@@ -108,7 +108,34 @@ func parseAction(action string, fields Object) (Command, error) {
 	if fields["blending_mode"] != nil && (string(fields["eraser"]) == "true" || string(fields["scene"]) == `"erase"`) {
 		return Command{}, invalid("blending_mode", "cannot be combined with erasing")
 	}
+	if fields["frame"] != nil && action != "get_timeline" && action != "seek" && fields["layer_id"] == nil {
+		return Command{}, invalid("frame", "targeted painting requires layer_id")
+	}
 	switch action {
+	case "get_timeline", "set_timeline":
+		if (fields["start"] == nil) != (fields["end"] == nil) {
+			return Command{}, invalid("start", "supply both start and end")
+		}
+		if fields["start"] != nil {
+			start, _ := strconv.Atoi(string(fields["start"]))
+			end, _ := strconv.Atoi(string(fields["end"]))
+			if start > end || (action == "get_timeline" && end-start >= 4096) {
+				return Command{}, invalid("end", "expected ordered range; queries limited to 4096 frames")
+			}
+		} else if action == "set_timeline" && fields["fps"] == nil {
+			return Command{}, invalid("fps", "supply fps or start and end")
+		}
+	case "create_track":
+		if (fields["count"] == nil) == (fields["files"] == nil) {
+			return Command{}, invalid("count", "supply count or files, not both")
+		}
+	case "review_frames":
+		if string(fields["mode"]) == `"onion"` {
+			var times []int
+			if fields["layer_id"] == nil || json.Unmarshal(fields["frames"], &times) != nil || len(times) != 3 || times[0] >= times[1] || times[1] >= times[2] {
+				return Command{}, invalid("frames", "onion requires layer_id and three increasing frame numbers")
+			}
+		}
 	case "preview_brush":
 		if fields["presets"] != nil && fields["preset"] != nil {
 			return Command{}, invalid("presets", "use preset or presets, not both")
@@ -216,7 +243,7 @@ func parseAction(action string, fields Object) (Command, error) {
 		}
 		aliases := make(map[string]bool)
 		for index, entry := range entries {
-			if _, known := actionSchemas[entry.Action]; !known || entry.Action == "batch" || entry.Action == "context" || entry.Action == "job" || entry.Action == "run_extension" {
+			if _, known := actionSchemas[entry.Action]; !known || entry.Action == "batch" || entry.Action == "context" || entry.Action == "job" || entry.Action == "run_extension" || entry.Action == "review_frames" {
 				return Command{}, invalid("commands", fmt.Sprintf("Invalid batch action at index %d: %s", index, entry.Action))
 			}
 			values, err := decodeFields(entry.Params)

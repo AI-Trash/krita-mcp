@@ -4,7 +4,7 @@ import re
 
 
 IDS = ('layer_id', 'parent_id', 'above_id')
-PRODUCERS = {'create_layer', 'create_group', 'duplicate_layer', 'merge_down', 'gradient_polygon'}
+PRODUCERS = {'create_track', 'create_layer', 'create_group', 'duplicate_layer', 'merge_down', 'gradient_polygon'}
 
 
 def check_references(entry, defined):

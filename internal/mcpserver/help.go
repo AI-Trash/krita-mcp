@@ -11,6 +11,11 @@ import (
 
 // Examples use public arguments. Group routing and parameter rules come from the contract.
 var examples = map[string]string{
+	"get_timeline":         `{}`,
+	"set_timeline":         `{"fps":24,"start":0,"end":47}`,
+	"create_track":         `{"name":"Ball","count":4,"step":3}`,
+	"seek":                 `{"frame":6}`,
+	"review_frames":        `{"frames":[0,3,6],"columns":3}`,
 	"new_canvas":           `{"width":640,"height":480}`,
 	"open_file":            `{"path":"/art/study.kra"}`,
 	"save":                 `{"path":"/art/study.kra"}`,
@@ -54,6 +59,16 @@ var examples = map[string]string{
 
 func resultGuide(tool, action string) string {
 	switch action {
+	case "get_timeline":
+		return "Returns document fps, inclusive clip and playback ranges, current frame and per-layer keyframes. Scan up to 4096 frames; narrow with start/end or layer_id. source is the key held at the inspected frame (null before the first key). Pixels may be shared by native clones."
+	case "set_timeline":
+		return "Set fps and/or inclusive clip start and end (both required together); does not retime drawings. Returns the observed timeline."
+	case "create_track":
+		return "New raster animation layer via Krita’s Animation Timeline docker (may be hidden). Supply count for independent blank keys OR files for ordered canvas-sized still PNGs (sRGB RGBA/U8 canvas). start defaults to 0, step to 1. Returns layer_id and keyframes, including Krita’s transparent key at 0 for a later start. Max 120 inputs, 64M input pixels. Can alias with as in a batch."
+	case "seek":
+		return "Move the shared playhead to frame, including holds. Returns the observed frame. Inspect with krita_view."
+	case "review_frames":
+		return "Standalone inline PNG. Sheet of composited frames or raw paint layer cels (layer_id). mode=onion needs a layer_id and three increasing frames: earlier cyan, later red, middle in original colors. Use region for a common crop. Does not move the live playhead."
 	case "list_resources", "list_brushes":
 		return "items (brushes for list_brushes), count, total and next_offset. details adds filename and native engine if available. Use engine for an exact preset engine ID, category for a name hint only. Retry with a wider filter if empty. Profiles default to RGBA/U8."
 	case "run_extension":

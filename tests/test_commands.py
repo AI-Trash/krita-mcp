@@ -529,6 +529,57 @@ class CommandTests(unittest.TestCase):
     def run_command(self, action, **params):
         return self.executor.execute({"action": action, "params": params})
 
+    def test_animation_playback_includes_the_last_frame(self):
+        doc = self.document
+        doc.framesPerSecond = lambda: 24
+        doc.currentTime = lambda: 0
+        doc.clip = [0, 11]
+        doc.setFullClipRangeStartTime = lambda start: doc.clip.__setitem__(0, start)
+        doc.setFullClipRangeEndTime = lambda end: doc.clip.__setitem__(1, end)
+        doc.fullClipRangeStartTime = lambda: doc.clip[0]
+        doc.fullClipRangeEndTime = lambda: doc.clip[1]
+        # libkis accepts an exclusive stop but reports the last playable frame.
+        doc.setPlayBackRange = lambda start, stop: setattr(doc, "playback", range(start, stop))
+        doc.playBackStartTime = lambda: doc.playback[0]
+        doc.playBackEndTime = lambda: doc.playback[-1]
+        doc.setModified = lambda value: None
+        for start, end in ((0, 11), (14, 14), (2, 8)):
+            result = self.run_command("set_timeline", start=start, end=end)
+            self.assertEqual(result["playback"], [start, end])
+            self.assertEqual(result["range"], result["playback"])
+
+    def test_timeline_preserves_leading_hold_and_rejects_paint_into_gap(self):
+        doc = self.document
+        doc.framesPerSecond = lambda: 24
+        doc.currentTime = lambda: 7
+        doc.fullClipRangeStartTime = doc.playBackStartTime = lambda: 0
+        doc.fullClipRangeEndTime = doc.playBackEndTime = lambda: 11
+        self.node.animated = lambda: True
+        self.node.hasKeyframeAtTime = {0, 6, 10}.__contains__
+        row = self.run_command("get_timeline", start=7, end=11)["layers"][0]
+        self.assertEqual((row["keyframes"], row["source"]), ([10], 6))
+        reply = self.run_command("draw", layer_id="target", frame=7, code="fill M1 1 L8 1 L8 8")
+        self.assertIn("displayed source: 6", reply["error"])
+        self.assertEqual(doc.events, [])
+
+    def test_animation_invalid_inputs_fail_before_batch_mutations(self):
+        for action, params in [
+            ("create_track", {"name": "A", "count": 4, "step": 0}),
+            ("create_track", {"name": "A", "count": 4, "start": 99999}),
+            ("get_timeline", {"start": 0, "end": 4096}),
+            ("set_timeline", {"fps": True}),
+            ("set_timeline", {"start": 3, "end": 2}),
+            ("seek", {"frame": -1}),
+            ("draw", {"frame": 2, "code": "M1 1 L5 5"}),
+            ("review_frames", {"frames": [1, 2, 3]}),
+        ]:
+            with self.subTest(action=action, params=params):
+                result = self.run_command("batch", commands=[{"action": "create_layer", "params": {}},
+                                                              {"action": action, "params": params}])
+                self.assertIn("error", result)
+                self.assertFalse(result["execution_started"])
+                self.assertEqual(self.document.nodes, [])
+
     def test_draw_maps_preview_back_to_original_pixels_and_keeps_trial_separate(self):
         from PyQt5.QtGui import QImage
         command = compiler.prepare({"action": "draw", "params": {

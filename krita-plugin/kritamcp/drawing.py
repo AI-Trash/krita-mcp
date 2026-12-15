@@ -156,7 +156,7 @@ def _paint(words: list[str], paths: dict[str, _Path], style: dict) -> tuple[str,
         points = _outline(points, style["size"], profile)
     if len(points) > _POINT_LIMIT or len(set(points)) < 3:
         raise ValueError("polygon needs three distinct points and at most 4096 vertices")
-    params = {k: style[k] for k in ("layer_id", "color") if k in style}
+    params = {k: style[k] for k in ("layer_id", "frame", "color") if k in style}
     return "fill_polygon", dict(params, smooth=False), points
 
 

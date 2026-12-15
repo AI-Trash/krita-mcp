@@ -225,6 +225,9 @@ class CommandExecutor:
             if batch:
                 batch.ink_bounds = bounds
         if prepared.action in PAINT and prepared.params["layer_id"] is not None:
+            if prepared.params.get("frame") is not None:
+                from .animation import target_frame
+                target_frame(self, prepared.params["layer_id"], prepared.params["frame"])
             with self.paint_target(prepared.params["layer_id"]) as allowed:
                 result = self.dispatch(prepared, checkpoint)
                 if result.get("layer_id"):
@@ -712,6 +715,9 @@ class CommandExecutor:
         match command.action:
             case Action.BATCH | Action.DRAW:
                 raise CommandError("Drawing and batch execution require a prepared cursor")
+            case Action.GET_TIMELINE | Action.SET_TIMELINE | Action.CREATE_TRACK | Action.SEEK | Action.REVIEW_FRAMES:
+                from .animation import execute
+                return execute(self, command.action.value, params, checkpoint)
             case Action.MODIFY_SELECTION:
                 from .studio import modify
                 return modify(self.document(), params)

@@ -12,12 +12,12 @@ MCP client -> krita-mcp (Go stdio binary) -> loopback HTTP -> Krita Python plugi
 ```
 
 - `cmd/krita-mcp/`: standalone Go entrypoint (`krita-mcp` for stdio MCP, `krita-mcp --version` for build info).
-- `internal/mcpserver/`: 12 MCP tools with structured results and inline PNGs.
+- `internal/mcpserver/`: 13 MCP tools with structured results and inline PNGs.
 - `internal/kritaclient/`: strict Go command/batch validation and single-attempt loopback `net/http` transport.
 - `krita-plugin/kritamcp/`: HTTP handoff and native painting on Krita's GUI thread,
   geometry preparation, generated polygon layers and selection masking, and preview export.
 
-Version 0.10.0 changes the tool surface. Update the Python plugin and Go binary together,
+Version 0.11.0 changes the tool surface. Update the Python plugin and Go binary together,
 restart Krita and refresh tool discovery. No model calls or API keys are required.
 
 ## Installation
@@ -100,7 +100,7 @@ For Claude Desktop or another stdio MCP client, pass the absolute executable pat
 
 The server communicates with the plugin using `POST /` and
 `{"action": "stroke", "params": {...}}`. `GET /health` and `GET /info` report
-plugin health/version and capabilities; the current base plugin version is `0.10.0`.
+plugin health/version and capabilities; the current base plugin version is `0.11.0`.
 The HTTP bridge rejects every request carrying an `Origin` header and requires
 `Content-Type: application/json` for command POSTs. Browser access is not supported.
 These restrictions do not authenticate callers: local processes remain
@@ -134,6 +134,7 @@ and requires no open canvas.
 |---|---|
 | `krita_health` | Plugin health and version, not a document check |
 | `krita_document` | `new_canvas` (width, height, name, background), `open_file` or `save` (path), `undo`, `redo` |
+| `krita_animation` | `get_timeline`, `set_timeline`, `seek`, `create_track`, `review_frames` (sheet or onion) |
 | `krita_draw` | `code`, optional brush defaults, `trial`, preview and mapping |
 | `krita_view` | Whole canvas by default, `region:[x,y,w,h]` for a crop, `pixel:[x,y]` for a color, or sheets and comparisons |
 | `krita_paint` | `stroke` (points or paths), `fill` (circle), `draw_shape`, `fill_polygon`, `gradient_polygon`, `clear` |
@@ -205,6 +206,37 @@ the exported PNG, including whole-canvas views; the inline image is capped at
 1536 pixels on its longer side. `inline:false` on view returns file metadata only.
 A `preview_error` does not undo painting. Request a fresh view, never replay the paint.
 
+## Frame-by-frame animation
+
+Use zero-based frames and inclusive ranges. On an open canvas, this creates three
+independent transparent keys, holds each for three frames and paints the middle key:
+
+```json
+{"name":"krita_batch","arguments":{"commands":[
+  {"action":"set_timeline","params":{"fps":24,"start":0,"end":8}},
+  {"action":"create_track","params":{"name":"Ball","count":3,"step":3},"as":"ball"},
+  {"action":"draw","params":{"layer_id":"$ball","frame":3,"code":"ink #fb6833 8; M 40 40 L 60 40"}}
+]}}
+```
+
+- Use the returned alias UUID in later calls. Instead of `count`, supply ordered
+  local `files` (canvas-sized still PNGs on an sRGB RGBA/U8 canvas). `start` defaults
+  to 0, `step` to 1. Krita adds a transparent key at 0 for a later start; it is
+  included in `keyframes`. Keep requested keys inside the clip, up to 120 inputs
+  and 64M input pixels. The Animation Timeline docker can stay hidden.
+- `get_timeline` lists paint layers and exact keys (scan up to 4096 frames with
+  `start` and `end`). `frame` inspects the held `source` key without moving the
+  playhead. `seek` moves it for everyone. Setting the clip also sets the playback range.
+- On draw or direct paint, specify both `layer_id` and `frame` to move to an exact key.
+  Held slots are rejected: editing key 3 changes frames 3–5 in this example.
+  Krita clones also share pixels. Omit `frame` to use normal live behavior.
+- For a labeled inline sheet, call `krita_animation` with
+  `{"action":"review_frames","frames":[0,3,6]}`. Add `layer_id` for raw cels
+  and their source keys, or also `"mode":"onion"` for a cyan previous and red next
+  frame behind the original middle one. Use `region:[x,y,w,h]` to inspect the same
+  crop. Review is standalone, uses standard sRGB RGBA/U8, and leaves the playhead alone.
+  Save the editable animation as a new `.kra`.
+
 ## Jobs and recovery
 
 ```json
@@ -215,7 +247,7 @@ A `preview_error` does not undo painting. Request a fresh view, never replay the
 {"name":"krita_job","arguments":{"operation":"wait","request_id":"weave-01","timeout_ms":5000}}
 ```
 
-- Standalone draw, batch and structured stroke accept `dry_run:true` for static
+- Draw, batch, stroke, set_timeline, seek and create_track accept `dry_run:true` for static
   validation and `command_count`, `path_count` and `step_count` without GUI execution.
   It cannot check live brush availability, layer state or the eventual canvas scale.
 - Use `async:true` to enqueue and return, or supply `request_id` alone to wait synchronously
@@ -508,7 +540,7 @@ changed. Pressure operations may need multiple steps. Save checkpoints.
 
 ## Versioning and Releases
 
-The root [`version`](version) file holds a stable SemVer base (`0.10.0`, without a `v` prefix).
+The root [`version`](version) file holds a stable SemVer base (`0.11.0`, without a `v` prefix).
 
 - **`main` (stable releases)**: Pushing to `main` publishes `v<VERSION>` as a
   non-prerelease using `andelf/nightly-release`, as in LavaFishing. Reusing a

@@ -63,9 +63,29 @@ func makeContracts() map[string]*Schema {
 	space := &Schema{Type: "array", Items: positive, MinItems: 2, MaxItems: 2}
 	viewport := &Schema{Type: "array", PrefixItems: []*Schema{coordinate, coordinate, positive, positive}, MinItems: 4, MaxItems: 4}
 	feedbackRegion := object(map[string]*Schema{"region": region, "scale": zoom, "layer_id": nonempty, "overview": flag, "mirror": flag}, "region")
+	frame := &Schema{Type: "integer", Minimum: pointer(0.0), Maximum: pointer(99999.0)}
+	interval := &Schema{Type: "integer", Minimum: pointer(1.0), Maximum: pointer(100000.0)}
 	canvasRegion := object(map[string]*Schema{"rect": region, "scale": zoom, "label": text}, "rect")
 	requestID := nonblank(128)
 	schemas := map[string]*Schema{
+		"get_timeline": object(map[string]*Schema{
+			"layer_id": nonempty, "frame": frame, "start": frame, "end": frame,
+		}),
+		"set_timeline": object(map[string]*Schema{
+			"fps": {Type: "integer", Minimum: pointer(1.0), Maximum: pointer(240.0)}, "start": frame, "end": frame,
+		}),
+		"create_track": object(map[string]*Schema{
+			"name": nonempty, "start": defaulted(frame, "0"), "step": defaulted(interval, "1"),
+			"count": {Type: "integer", Minimum: pointer(1.0), Maximum: pointer(120.0)},
+			"files": {Type: "array", Items: nonempty, MinItems: 1, MaxItems: 120},
+		}, "name"),
+		"seek": object(map[string]*Schema{"frame": frame}, "frame"),
+		"review_frames": object(map[string]*Schema{
+			"frames": {Type: "array", Items: frame, MinItems: 1, MaxItems: 16}, "layer_id": nonempty,
+			"mode": defaulted(enumeration("sheet", "onion"), `"sheet"`), "region": region,
+			"columns":        defaulted(&Schema{Type: "integer", Minimum: pointer(1.0), Maximum: pointer(8.0)}, "3"),
+			"thumbnail_size": defaulted(&Schema{Type: "integer", Minimum: pointer(32.0), Maximum: pointer(1024.0)}, "384"),
+		}, "frames"),
 		"job": object(map[string]*Schema{
 			"operation": enumeration("list", "status", "result", "wait", "cancel"),
 			"job_id":    nonblank(0), "request_id": requestID,
@@ -184,6 +204,9 @@ func makeContracts() map[string]*Schema {
 		fields["result_mode"], fields["preview"] = mode, feedback
 		if action != "batch" {
 			fields["layer_id"] = nonempty
+			if action != "gradient_polygon" {
+				fields["frame"] = frame
+			}
 		}
 	}
 	for _, schema := range []*Schema{
@@ -198,7 +221,7 @@ func makeContracts() map[string]*Schema {
 	for _, action := range []string{"get_canvas", "get_canvas_region", "preview_brush"} {
 		schemas[action].Properties["inline"] = flag
 	}
-	for _, action := range []string{"draw", "batch", "stroke"} {
+	for _, action := range []string{"draw", "batch", "stroke", "set_timeline", "create_track", "seek"} {
 		fields := schemas[action].Properties
 		fields["async"], fields["request_id"], fields["dry_run"] = flag, requestID, flag
 	}
@@ -217,6 +240,7 @@ func makeContracts() map[string]*Schema {
 // Put the broadest variant first (e.g. stroke also accepts pressure points).
 // Dispatch validates against the chosen action, including its required fields.
 var groups = map[string][]string{
+	"animation": {"get_timeline", "set_timeline", "create_track", "seek", "review_frames"},
 	"catalog":   {"list_resources", "run_extension"},
 	"document":  {"new_canvas", "open_file", "save", "undo", "redo"},
 	"layer":     {"list_layers", "set_layer_properties", "create_layer", "create_group", "set_active_layer", "move_layer", "duplicate_layer", "transform_layer", "merge_down", "ungroup", "delete_layer"},
