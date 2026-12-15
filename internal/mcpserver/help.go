@@ -14,6 +14,11 @@ var examples = map[string]string{
 	"get_timeline":         `{}`,
 	"set_timeline":         `{"fps":24,"start":0,"end":47}`,
 	"create_track":         `{"name":"Ball","count":4,"step":3}`,
+	"copy_frame":           `{"layer_id":"eyes","source":6,"frame":10,"linked":true}`,
+	"label_frames":         `{"layer_id":"eyes","frames":[0,6,8],"label":3}`,
+	"set_curve":            `{"layer_id":"art","channel":"opacity","keys":[[0,1],[12,0.2]]}`,
+	"get_curve":            `{"layer_id":"art","channel":"opacity","frame":6}`,
+	"make_unique":          `{"layer_id":"eyes","frame":10}`,
 	"seek":                 `{"frame":6}`,
 	"review_frames":        `{"frames":[0,3,6],"columns":3}`,
 	"new_canvas":           `{"width":640,"height":480}`,
@@ -60,11 +65,21 @@ var examples = map[string]string{
 func resultGuide(tool, action string) string {
 	switch action {
 	case "get_timeline":
-		return "Returns document fps, inclusive clip and playback ranges, current frame and per-layer keyframes. Scan up to 4096 frames; narrow with start/end or layer_id. source is the key held at the inspected frame (null before the first key). Pixels may be shared by native clones."
+		return "Returns document fps, inclusive clip and playback ranges, current frame and per-layer keyframes. Scan up to 4096 frames; narrow with start/end or layer_id. source is the key held at the inspected frame (null before the first key). Use details:true with layer_id for [frame,color label,other linked keys count] rows."
 	case "set_timeline":
 		return "Set fps and/or inclusive clip start and end (both required together); does not retime drawings. Returns the observed timeline."
 	case "create_track":
-		return "New raster animation layer via Krita’s Animation Timeline docker (may be hidden). Supply count for independent blank keys OR files for ordered canvas-sized still PNGs (sRGB RGBA/U8 canvas). start defaults to 0, step to 1. Returns layer_id and keyframes, including Krita’s transparent key at 0 for a later start. Max 120 inputs, 64M input pixels. Can alias with as in a batch."
+		return "New raster track. Give count or canvas-sized PNG files (sRGB RGBA/U8), optional start/step. Or sheet:[[drawing ID,held frames],...] instead of count/step: repeated IDs are native clones. Optional files: one per distinct ID, first use order. Returns drawings (ID to first key) and keyframes including transparent lead/tail keys. Up to 120 entries, 64M input pixels. Batch alias supported."
+	case "copy_frame":
+		return "Copy one exact raster key into an empty frame of the same layer. Independent by default; linked:true shares pixels and color label. Never replaces a key. Avoid source or destination cells carrying other channel keys."
+	case "label_frames":
+		return "Set the Krita color index (0 clears, 1..8 color) on exact raster keys. Linked drawings share the color; use make_unique first to label just one."
+	case "set_curve":
+		return "Add or update native [frame,value] keys in ascending order. interpolation: linear, hold or bezier. Opacity 0..1 targets a layer. Transform x/y in pixels, scale_x/y factors 0.01..100, rotation in degrees around the mask origin, shear_x/y and rotation_x/y use a native transform mask. A layer creates or reuses its only mask; specify the mask UUID when ambiguous. Returns the edited layer_id."
+	case "get_curve":
+		return "Read native keys as [frame,value,interpolation] and sample at frame (default: playhead). Requires one layer or mask. Does not scrub the document."
+	case "make_unique":
+		return "Detach an exact cloned key, preserving its pixels. Future edits no longer affect its siblings."
 	case "seek":
 		return "Move the shared playhead to frame, including holds. Returns the observed frame. Inspect with krita_view."
 	case "review_frames":

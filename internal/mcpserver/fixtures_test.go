@@ -35,6 +35,11 @@ var toolCases = map[string]struct {
 	"get_timeline":         {"animation", json.RawMessage(`{"action":"get_timeline"}`)},
 	"set_timeline":         {"animation", json.RawMessage(`{"action":"set_timeline","fps":24,"start":0,"end":47}`)},
 	"create_track":         {"animation", json.RawMessage(`{"action":"create_track","name":"Ball","count":4,"step":3}`)},
+	"copy_frame":           {"animation", json.RawMessage(`{"action":"copy_frame","layer_id":"eyes","source":6,"frame":10,"linked":true}`)},
+	"label_frames":         {"animation", json.RawMessage(`{"action":"label_frames","layer_id":"eyes","frames":[0,6,8],"label":3}`)},
+	"set_curve":            {"animation", json.RawMessage(`{"action":"set_curve","layer_id":"art","channel":"opacity","keys":[[0,1],[12,0.2]]}`)},
+	"get_curve":            {"animation", json.RawMessage(`{"action":"get_curve","layer_id":"art","channel":"opacity","frame":6}`)},
+	"make_unique":          {"animation", json.RawMessage(`{"action":"make_unique","layer_id":"eyes","frame":10}`)},
 	"seek":                 {"animation", json.RawMessage(`{"action":"seek","frame":6}`)},
 	"review_frames":        {"animation", json.RawMessage(`{"action":"review_frames","frames":[0,3,6],"columns":3}`)},
 	"new_canvas":           {"document", json.RawMessage(`{"action":"new_canvas"}`)},
@@ -73,7 +78,7 @@ var toolCases = map[string]struct {
 	"job":                  {"job", json.RawMessage(`{"operation":"list"}`)},
 }
 
-const defaultReply = `{"status":"ok","plugin":"kritamcp","version":"0.11.0","brushes":["Basic"],"color":"#123456","r":18,"g":52,"b":86,"name":"Art","width":800,"height":600,"path":"/tmp/canvas.png","diff_path":"/tmp/canvas_diff.png"}`
+const defaultReply = `{"status":"ok","plugin":"kritamcp","version":"0.12.0","brushes":["Basic"],"color":"#123456","r":18,"g":52,"b":86,"name":"Art","width":800,"height":600,"path":"/tmp/canvas.png","diff_path":"/tmp/canvas_diff.png"}`
 
 type receivedRequest struct {
 	Method, Path string

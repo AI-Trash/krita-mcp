@@ -65,21 +65,43 @@ func makeContracts() map[string]*Schema {
 	feedbackRegion := object(map[string]*Schema{"region": region, "scale": zoom, "layer_id": nonempty, "overview": flag, "mirror": flag}, "region")
 	frame := &Schema{Type: "integer", Minimum: pointer(0.0), Maximum: pointer(99999.0)}
 	interval := &Schema{Type: "integer", Minimum: pointer(1.0), Maximum: pointer(100000.0)}
+	channel := enumeration("opacity", "x", "y", "scale_x", "scale_y", "rotation", "shear_x", "shear_y", "rotation_x", "rotation_y")
 	canvasRegion := object(map[string]*Schema{"rect": region, "scale": zoom, "label": text}, "rect")
 	requestID := nonblank(128)
 	schemas := map[string]*Schema{
 		"get_timeline": object(map[string]*Schema{
 			"layer_id": nonempty, "frame": frame, "start": frame, "end": frame,
+			"details": flag,
 		}),
 		"set_timeline": object(map[string]*Schema{
 			"fps": {Type: "integer", Minimum: pointer(1.0), Maximum: pointer(240.0)}, "start": frame, "end": frame,
 		}),
 		"create_track": object(map[string]*Schema{
-			"name": nonempty, "start": defaulted(frame, "0"), "step": defaulted(interval, "1"),
+			"name": nonempty, "start": defaulted(frame, "0"), "step": interval,
+			"sheet": {Type: "array", MinItems: 1, MaxItems: 120, Items: &Schema{
+				Type: "array", PrefixItems: []*Schema{nonblank(32), interval}, MinItems: 2, MaxItems: 2,
+			}},
 			"count": {Type: "integer", Minimum: pointer(1.0), Maximum: pointer(120.0)},
 			"files": {Type: "array", Items: nonempty, MinItems: 1, MaxItems: 120},
 		}, "name"),
-		"seek": object(map[string]*Schema{"frame": frame}, "frame"),
+		"copy_frame": object(map[string]*Schema{
+			"layer_id": nonempty, "source": frame, "frame": frame, "linked": defaulted(flag, "false"),
+		}, "layer_id", "source", "frame"),
+		"label_frames": object(map[string]*Schema{
+			"layer_id": nonempty, "frames": {Type: "array", Items: frame, MinItems: 1, MaxItems: 120},
+			"label": {Type: "integer", Minimum: pointer(0.0), Maximum: pointer(8.0)},
+		}, "layer_id", "frames", "label"),
+		"set_curve": object(map[string]*Schema{
+			"layer_id": nonempty, "channel": channel, "interpolation": defaulted(enumeration("linear", "hold", "bezier"), `"linear"`),
+			"keys": {Type: "array", MinItems: 1, MaxItems: 120, Items: &Schema{
+				Type: "array", PrefixItems: []*Schema{frame, coordinate}, MinItems: 2, MaxItems: 2,
+			}},
+		}, "layer_id", "channel", "keys"),
+		"get_curve": object(map[string]*Schema{
+			"layer_id": nonempty, "channel": channel, "frame": frame,
+		}, "layer_id", "channel"),
+		"make_unique": object(map[string]*Schema{"layer_id": nonempty, "frame": frame}, "layer_id", "frame"),
+		"seek":        object(map[string]*Schema{"frame": frame}, "frame"),
 		"review_frames": object(map[string]*Schema{
 			"frames": {Type: "array", Items: frame, MinItems: 1, MaxItems: 16}, "layer_id": nonempty,
 			"mode": defaulted(enumeration("sheet", "onion"), `"sheet"`), "region": region,
@@ -221,7 +243,7 @@ func makeContracts() map[string]*Schema {
 	for _, action := range []string{"get_canvas", "get_canvas_region", "preview_brush"} {
 		schemas[action].Properties["inline"] = flag
 	}
-	for _, action := range []string{"draw", "batch", "stroke", "set_timeline", "create_track", "seek"} {
+	for _, action := range []string{"draw", "batch", "stroke", "set_timeline", "create_track", "copy_frame", "make_unique", "label_frames", "set_curve", "seek"} {
 		fields := schemas[action].Properties
 		fields["async"], fields["request_id"], fields["dry_run"] = flag, requestID, flag
 	}
@@ -240,7 +262,7 @@ func makeContracts() map[string]*Schema {
 // Put the broadest variant first (e.g. stroke also accepts pressure points).
 // Dispatch validates against the chosen action, including its required fields.
 var groups = map[string][]string{
-	"animation": {"get_timeline", "set_timeline", "create_track", "seek", "review_frames"},
+	"animation": {"get_timeline", "set_timeline", "create_track", "copy_frame", "label_frames", "set_curve", "get_curve", "make_unique", "seek", "review_frames"},
 	"catalog":   {"list_resources", "run_extension"},
 	"document":  {"new_canvas", "open_file", "save", "undo", "redo"},
 	"layer":     {"list_layers", "set_layer_properties", "create_layer", "create_group", "set_active_layer", "move_layer", "duplicate_layer", "transform_layer", "merge_down", "ungroup", "delete_layer"},

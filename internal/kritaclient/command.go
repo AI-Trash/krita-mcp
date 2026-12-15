@@ -113,6 +113,9 @@ func parseAction(action string, fields Object) (Command, error) {
 	}
 	switch action {
 	case "get_timeline", "set_timeline":
+		if string(fields["details"]) == "true" && fields["layer_id"] == nil {
+			return Command{}, invalid("details", "supply layer_id to inspect key labels and clone counts")
+		}
 		if (fields["start"] == nil) != (fields["end"] == nil) {
 			return Command{}, invalid("start", "supply both start and end")
 		}
@@ -126,8 +129,62 @@ func parseAction(action string, fields Object) (Command, error) {
 			return Command{}, invalid("fps", "supply fps or start and end")
 		}
 	case "create_track":
-		if (fields["count"] == nil) == (fields["files"] == nil) {
-			return Command{}, invalid("count", "supply count or files, not both")
+		if fields["sheet"] == nil {
+			if (fields["count"] == nil) == (fields["files"] == nil) {
+				return Command{}, invalid("count", "supply count or files, not both")
+			}
+		} else {
+			if fields["count"] != nil || fields["step"] != nil {
+				return Command{}, invalid("sheet", "use sheet instead of count and step")
+			}
+			var sheet [][]json.RawMessage
+			if err := json.Unmarshal(fields["sheet"], &sheet); err != nil {
+				return Command{}, err
+			}
+			time, _ := strconv.Atoi(string(fields["start"]))
+			seen := make(map[string]bool)
+			for _, cell := range sheet {
+				var name string
+				if err := json.Unmarshal(cell[0], &name); err != nil {
+					return Command{}, err
+				}
+				seen[name] = true
+				hold, _ := strconv.Atoi(string(cell[1]))
+				time += hold
+			}
+			if time > 100000 {
+				return Command{}, invalid("sheet", "exposures exceed frame 99999")
+			}
+			if fields["files"] != nil {
+				var files []string
+				if json.Unmarshal(fields["files"], &files) != nil || len(files) != len(seen) {
+					return Command{}, invalid("files", "one PNG per drawing in first appearance order")
+				}
+			}
+		}
+	case "copy_frame":
+		if string(fields["source"]) == string(fields["frame"]) {
+			return Command{}, invalid("frame", "source and destination must differ")
+		}
+	case "set_curve":
+		var keys [][2]float64
+		if err := json.Unmarshal(fields["keys"], &keys); err != nil {
+			return Command{}, err
+		}
+		for i, key := range keys {
+			if i > 0 && key[0] <= keys[i-1][0] {
+				return Command{}, invalid("keys", "frames must strictly increase")
+			}
+			switch string(fields["channel"]) {
+			case `"opacity"`:
+				if key[1] < 0 || key[1] > 1 {
+					return Command{}, invalid("keys", "opacity must be in 0..1")
+				}
+			case `"scale_x"`, `"scale_y"`:
+				if key[1] < 0.01 || key[1] > 100 {
+					return Command{}, invalid("keys", "scale must be in 0.01..100")
+				}
+			}
 		}
 	case "review_frames":
 		if string(fields["mode"]) == `"onion"` {

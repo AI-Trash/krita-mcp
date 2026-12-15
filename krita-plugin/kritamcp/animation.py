@@ -3,14 +3,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt5.QtCore import QItemSelection, QItemSelectionModel, QMetaObject, QRect, QSignalBlocker, Qt
+from PyQt5.QtCore import QRect, Qt
 from PyQt5.QtGui import QColor, QImage, QImageReader, QPainter
-from PyQt5.QtWidgets import QTableView
 
-from . import preview, proof
+from . import preview, proof, timeline
 from .bridge import CommandError
 from .commands import _node_id
-from .compiler import text
+from .compiler import number, text
 
 
 MAX_FRAME = 99_999
@@ -27,8 +26,60 @@ def frame_number(value):
     return _integer(value, "frame", 0, MAX_FRAME)
 
 
+def _pairs(rows, name):
+    if (not isinstance(rows, list) or not 1 <= len(rows) <= 120
+            or any(not isinstance(row, list) or len(row) != 2 for row in rows)):
+        raise CommandError(f'Expected 1..120 pairs for {name}')
+    return rows
+
+
+def exposures(sheet, start):
+    drawings, links = {}, []
+    time = start
+    for name, duration in sheet:
+        if name in drawings:
+            links.append((drawings[name], time))
+        else:
+            drawings[name] = time
+        time += duration
+    return drawings, links, time
+
+
 def validate(action, p):
-    if action in ("get_timeline", "set_timeline"):
+    if action in ('copy_frame', 'make_unique', 'label_frames', 'set_curve', 'get_curve'):
+        text(p['layer_id'], 'layer_id')
+    if action == 'get_timeline' and p['details'] is not None:
+        if type(p['details']) is not bool or (p['details'] and not p['layer_id']):
+            raise CommandError('details must be boolean and requires layer_id')
+    if action in ('copy_frame', 'make_unique'):
+        frame_number(p['frame'])
+        if action == 'copy_frame':
+            if frame_number(p['source']) == p['frame'] or type(p['linked']) is not bool:
+                raise CommandError('Use different frames and a boolean linked flag')
+    elif action == 'label_frames':
+        _integer(p['label'], 'label', 0, 8)
+        if not isinstance(p['frames'], list) or not 1 <= len(p['frames']) <= 120:
+            raise CommandError('Expected 1..120 frames')
+        p['frames'] = tuple(dict.fromkeys(frame_number(f) for f in p['frames']))
+    elif action in ('get_curve', 'set_curve'):
+        name = text(p['channel'], 'channel')
+        if name not in timeline.CHANNELS:
+            raise CommandError('Unknown animation channel')
+        if action == 'get_curve':
+            if p['frame'] is not None:
+                frame_number(p['frame'])
+            return
+        if p['interpolation'] not in ('linear', 'hold', 'bezier'):
+            raise CommandError('Expected linear, hold or bezier interpolation')
+        limits = (0, 1) if name == 'opacity' else (0.01, 100) if name.startswith('scale_') else (-1e9, 1e9)
+        keys = []
+        for frame, value in _pairs(p['keys'], 'keys'):
+            frame_number(frame)
+            if keys and frame <= keys[-1][0]:
+                raise CommandError('Curve frames must strictly increase')
+            keys.append((frame, number(value, name, *limits)))
+        p['keys'] = tuple(keys)
+    elif action in ("get_timeline", "set_timeline"):
         if p["start"] is not None or p["end"] is not None:
             span = frame_number(p["end"]) - frame_number(p["start"])
             if span < 0 or (action == "get_timeline" and span >= MAX_SCAN):
@@ -43,19 +94,34 @@ def validate(action, p):
     elif action == "create_track":
         text(p["name"], "name")
         frame_number(p["start"])
-        _integer(p["step"], "step", 1, MAX_FRAME + 1)
-        files = p["files"]
-        if (p["count"] is None) == (files is None):
-            raise CommandError("Supply count or files, not both")
+        files, sheet = p["files"], p["sheet"]
+        if sheet is not None:
+            if p["count"] is not None or p["step"] is not None:
+                raise CommandError('Use sheet instead of count and step')
+            pairs = []
+            for name, duration in _pairs(sheet, 'sheet'):
+                if not text(name, 'drawing').strip() or len(name) > 32:
+                    raise CommandError('Drawing IDs must be 1..32 nonblank characters')
+                pairs.append((name, _integer(duration, 'duration', 1, MAX_FRAME + 1)))
+            p['sheet'] = tuple(pairs)
+            drawings, _, stop = exposures(pairs, p['start'])
+            frame_number(stop - 1)
+        elif (p["count"] is None) == (files is None):
+            raise CommandError('Supply count or files, not both')
         if files is not None:
             if not isinstance(files, list) or not 1 <= len(files) <= 120:
-                raise CommandError("Expected 1..120 PNG paths")
-            paths = tuple(Path(text(f, "file")).expanduser().absolute() for f in files)
-            if any(f.suffix.lower() != ".png" or not f.is_file() for f in paths):
-                raise CommandError("Expected existing local PNG files")
-            p["files"] = tuple(map(str, paths))
-        count = len(files) if files else _integer(p["count"], "count", 1, 120)
-        frame_number(p["start"] + (count - 1) * p["step"])
+                raise CommandError('Expected 1..120 PNG paths')
+            if sheet is not None and len(files) != len(drawings):
+                raise CommandError('Supply one PNG per drawing in first appearance order')
+            paths = tuple(Path(text(f, 'file')).expanduser().absolute() for f in files)
+            if any(f.suffix.lower() != '.png' or not f.is_file() for f in paths):
+                raise CommandError('Expected existing local PNG files')
+            p['files'] = tuple(map(str, paths))
+        if sheet is None:
+            step = 1 if p['step'] is None else _integer(p['step'], 'step', 1, MAX_FRAME + 1)
+            count = len(files) if files else _integer(p['count'], 'count', 1, 120)
+            frame_number(p['start'] + (count - 1) * step)
+            p['step'] = step
     elif action == "review_frames":
         frames = p["frames"]
         if not isinstance(frames, list) or not 1 <= len(frames) <= 16:
@@ -119,6 +185,9 @@ def _timeline(executor, doc, p, checkpoint):
             if source is None:
                 source = _source(node, min(start - 1, frame) if frame <= end else frame)
             row.update(keyframes=keys, source=source)
+            if p['details']:
+                with timeline.editing(executor, doc, node, end) as edit:
+                    row['details'] = edit.details(keys)
         rows.append(row)
     return {**result, "scan": [start, end], "frame": frame, "layers": rows}
 
@@ -159,109 +228,85 @@ def _read_png(path, width, height):
     return image.convertToFormat(QImage.Format_ARGB32)
 
 
-def _timeline_view(executor):
-    window = executor.app.activeWindow().qwindow()
-    for table in window.findChildren(QTableView):
-        if (table.metaObject().className() == "KisAnimTimelineFramesView"
-                and table.metaObject().indexOfSlot(b"slotAddBlankFrame()") >= 0
-                and table.model() is not None):
-            return table
-    raise CommandError("Krita's Animation Timeline docker is required to create tracks")
-
-
-def _blank_keys(table, doc, layer, times):
-    # Only address a fresh, uniquely named row. The native blank-frame slot
-    # clears existing drawings on *every* selected cell, including other rows.
-    model, selection = table.model(), table.selectionModel()
-    rows = [r for r in range(model.rowCount()) if model.headerData(r, Qt.Vertical, Qt.ToolTipRole) == layer.name()]
-    if len(rows) != 1 or times[-1] >= model.columnCount():
-        raise CommandError("New track or frame not available in Krita's Animation Timeline")
-    row = rows[0]
-    cells = QItemSelection()
-    for t in times:
-        index = model.index(row, t)
-        cells.select(index, index)
-    # Temporary cells must not trigger Krita's playback-range selection timer.
-    with QSignalBlocker(selection):
-        selection.select(cells, QItemSelectionModel.ClearAndSelect)
-    if ({(i.row(), i.column()) for i in selection.selectedIndexes()} != {(row, t) for t in times}
-            or model.headerData(row, Qt.Vertical, Qt.ToolTipRole) != layer.name() or doc.activeNode() != layer):
-        raise CommandError("Cannot isolate new track in the Animation Timeline")
-    QMetaObject.invokeMethod(table, "slotAddBlankFrame", Qt.DirectConnection)
-    doc.waitForDone()
-    if not all(layer.hasKeyframeAtTime(t) for t in times):
-        raise CommandError("Krita did not create all requested keys")
-
-
 def _track(executor, doc, p, checkpoint):
-    files = p["files"]
-    count = len(files) if files else p["count"]
+    files, sheet = p['files'], p['sheet']
+    start, end = p['start'], doc.fullClipRangeEndTime()
+    links, drawings = [], {}
+    if sheet:
+        drawings, links, stop = exposures(sheet, start)
+        times = list(drawings.values())
+        last = stop - 1
+        if stop <= end:
+            times.append(stop)  # A short exposure sheet ends in transparency.
+    else:
+        count = len(files) if files else p['count']
+        times = [start + i * p['step'] for i in range(count)]
+        last = times[-1]
+    if last > end or start < doc.fullClipRangeStartTime():
+        raise CommandError('Track outside clip; use set_timeline first')
     width, height = doc.width(), doc.height()
-    if width * height * count > 64_000_000:
-        raise CommandError("Track exceeds 64M input pixels; use fewer drawings")
-    times = [p["start"] + i * p["step"] for i in range(count)]
-    if times[-1] > doc.fullClipRangeEndTime() or times[0] < doc.fullClipRangeStartTime():
-        raise CommandError("Track outside clip; use set_timeline first")
+    if width * height * (len(drawings) or len(times)) > 64_000_000:
+        raise CommandError('Track exceeds 64M input pixels; use fewer drawings')
     images = []
     if files:
         if not proof._srgb(doc):
-            raise CommandError("PNG tracks require standard sRGB RGBA/U8")
+            raise CommandError('PNG tracks require standard sRGB RGBA/U8')
         for path in files:
             checkpoint()
             images.append(_read_png(path, width, height))
-    view, previous, frame = executor.view(), doc.activeNode(), doc.currentTime()
-    table = _timeline_view(executor)
-    model = table.model()
-    selection = table.selectionModel()
-    playback = doc.playBackStartTime(), doc.playBackEndTime()
-    # An unpinned layer's row disappears while another layer is active.
-    saved = [(r.top(), r.left(), r.bottom(), r.right()) for r in selection.selection()]
     checkpoint()
-    layer = doc.createNode(p["name"], "paintlayer")
-    layer.setName(_node_id(layer))
-    executor.attach(doc, layer, doc.rootNode(), None)
-    complete = False
-    try:
-        executor.check_focus(doc, view, (previous, layer))
-        doc.setActiveNode(layer)
-        doc.waitForDone()
-        executor.check_focus(doc, view, (layer,))
-        # Krita 5.3 grows the hidden model to the playback end, not end + 1.
-        # Expose the last column synchronously without changing clip duration.
-        if times[-1] >= model.columnCount():
-            if model.metaObject().indexOfSlot(b"slotPlaybackRangeChanged()") < 0:
-                raise CommandError("Last frame unavailable in the Animation Timeline")
-            doc.setPlayBackRange(0, times[-1] + 2)
-            QMetaObject.invokeMethod(model, "slotPlaybackRangeChanged", Qt.DirectConnection)
-        _blank_keys(table, doc, layer, times)
+    layer = doc.createNode(p['name'], 'paintlayer')
+    with timeline.editing(executor, doc, layer, max(last, times[-1]), parent=doc.rootNode()) as edit:
+        edit.select_action(times, 'slotAddBlankFrame')
+        if not all(layer.hasKeyframeAtTime(t) for t in times):
+            raise CommandError('Krita did not create all requested keys')
         for t, image in zip(times, images):
             _seek(doc, t)
-            executor.check_focus(doc, view, (layer,))
-            if not layer.setPixelData(image.constBits().asstring(image.sizeInBytes()), 0, 0, width, height):
-                raise CommandError(f"Cannot write PNG at frame {t}")
+            edit.check()
+            pixels = image.constBits().asstring(image.sizeInBytes())
+            # Background cache renders can temporarily change the paint device's
+            # time. Check and write under one image lock, then verify the exact key.
+            doc.lock()
+            try:
+                if doc.currentTime() != t or not layer.setPixelData(pixels, 0, 0, width, height):
+                    raise CommandError(f'Cannot write PNG at frame {t}')
+                if layer.pixelDataAtTime(0, 0, width, height, t) != pixels:
+                    raise CommandError(f'PNG pixels do not match key {t}')
+            finally:
+                doc.unlock()
+        if images:
             doc.refreshProjection()
             doc.waitForDone()
-        layer.setName(p["name"])
-        complete = True
-    finally:
-        executor.check_focus(doc, view, (previous, layer))
-        _seek(doc, frame)
-        if previous is not None and doc.activeNode() != previous:
-            doc.setActiveNode(previous)
-            doc.waitForDone()
-        executor.check_focus(doc, view, (previous,))
-        if not complete:
-            layer.remove()
-            doc.waitForDone()
-        restored = QItemSelection()
-        for top, left, bottom, right in saved:
-            restored.select(model.index(top, left), model.index(bottom, right))
-        selection.select(restored, QItemSelectionModel.ClearAndSelect)
-        if playback != (doc.playBackStartTime(), doc.playBackEndTime()):
-            doc.setPlayBackRange(playback[0], playback[1] + 1)
-    if times[0] and layer.hasKeyframeAtTime(0):
+        for source, dest in links:
+            edit.copy(source, dest, True)
+    if start and layer.hasKeyframeAtTime(0):
         times.insert(0, 0)
-    return {"layer_id": _node_id(layer), "name": layer.name(), "keyframes": times}
+    result = {'layer_id': _node_id(layer), 'name': layer.name(), 'keyframes': sorted(times + [t for _, t in links])}
+    if sheet:
+        result.update(drawings=drawings, end=last)
+    return result
+
+
+def _edit_keys(executor, doc, action, p):
+    node = executor.layer(doc, p['layer_id'])
+    executor.check_unlocked(node)
+    if node.type() != 'paintlayer' or not node.visible() or not node.animated():
+        raise CommandError('Expected a visible animated paint layer')
+    frames = p['frames'] if action == 'label_frames' else (p['frame'],)
+    needed = (p['source'],) if action == 'copy_frame' else frames
+    if min(frames + needed) < doc.fullClipRangeStartTime() or max(frames + needed) > doc.fullClipRangeEndTime():
+        raise CommandError('Frame outside clip; use set_timeline first')
+    for t in needed:
+        if not node.hasKeyframeAtTime(t):
+            raise CommandError(f'No keyframe at {t}; displayed source: {_source(node, t)}')
+    with timeline.editing(executor, doc, node, max(frames + needed)) as edit:
+        if action == 'copy_frame':
+            edit.copy(p['source'], p['frame'], p['linked'])
+        elif action == 'make_unique':
+            edit.detach(p['frame'])
+        else:
+            edit.label(frames, p['label'])
+        return {'layer_id': p['layer_id'], 'details': edit.details(frames)}
 
 
 def _cel(node, source, rect):
@@ -344,6 +389,10 @@ def execute(executor, action, p, checkpoint):
         return _timeline(executor, doc, p, checkpoint)
     if action == "create_track":
         return _track(executor, doc, p, checkpoint)
+    if action in ('copy_frame', 'label_frames', 'make_unique'):
+        return _edit_keys(executor, doc, action, p)
+    if action in ('get_curve', 'set_curve'):
+        return timeline.curve(executor, doc, p, action == 'set_curve')
     if action == "review_frames":
         return _review(executor, doc, p, checkpoint)
     if action == "seek":

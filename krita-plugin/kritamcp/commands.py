@@ -715,7 +715,8 @@ class CommandExecutor:
         match command.action:
             case Action.BATCH | Action.DRAW:
                 raise CommandError("Drawing and batch execution require a prepared cursor")
-            case Action.GET_TIMELINE | Action.SET_TIMELINE | Action.CREATE_TRACK | Action.SEEK | Action.REVIEW_FRAMES:
+            case (Action.GET_TIMELINE | Action.SET_TIMELINE | Action.CREATE_TRACK | Action.SEEK | Action.REVIEW_FRAMES
+                  | Action.COPY_FRAME | Action.LABEL_FRAMES | Action.SET_CURVE | Action.GET_CURVE | Action.MAKE_UNIQUE):
                 from .animation import execute
                 return execute(self, command.action.value, params, checkpoint)
             case Action.MODIFY_SELECTION:

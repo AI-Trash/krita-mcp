@@ -23,6 +23,11 @@ class Action(Enum):
     GET_TIMELINE = "get_timeline"
     SET_TIMELINE = "set_timeline"
     CREATE_TRACK = "create_track"
+    COPY_FRAME = "copy_frame"
+    LABEL_FRAMES = "label_frames"
+    SET_CURVE = "set_curve"
+    GET_CURVE = "get_curve"
+    MAKE_UNIQUE = "make_unique"
     SEEK = "seek"
     REVIEW_FRAMES = "review_frames"
     SET_COLOR = "set_color"
@@ -327,7 +332,8 @@ def prepare_one(action, supplied, mapping, space=None, sizes=False):
             raise CommandError(f"{key} must be boolean")
     if params.get("combine", "replace") not in ("replace", "add", "subtract", "intersect", "xor"):
         raise CommandError("Invalid selection combination")
-    if action in (Action.GET_TIMELINE, Action.SET_TIMELINE, Action.CREATE_TRACK, Action.SEEK, Action.REVIEW_FRAMES):
+    if action in (Action.GET_TIMELINE, Action.SET_TIMELINE, Action.CREATE_TRACK, Action.SEEK, Action.REVIEW_FRAMES,
+                  Action.COPY_FRAME, Action.LABEL_FRAMES, Action.SET_CURVE, Action.GET_CURVE, Action.MAKE_UNIQUE):
         from .animation import validate
         validate(action.value, params)
     if action in PAINT and params.get("frame") is not None:

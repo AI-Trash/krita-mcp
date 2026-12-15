@@ -17,7 +17,7 @@ MCP client -> krita-mcp (Go stdio binary) -> loopback HTTP -> Krita Python plugi
 - `krita-plugin/kritamcp/`: HTTP handoff and native painting on Krita's GUI thread,
   geometry preparation, generated polygon layers and selection masking, and preview export.
 
-Version 0.11.0 changes the tool surface. Update the Python plugin and Go binary together,
+Version 0.12.0 changes the tool surface. Update the Python plugin and Go binary together,
 restart Krita and refresh tool discovery. No model calls or API keys are required.
 
 ## Installation
@@ -100,7 +100,7 @@ For Claude Desktop or another stdio MCP client, pass the absolute executable pat
 
 The server communicates with the plugin using `POST /` and
 `{"action": "stroke", "params": {...}}`. `GET /health` and `GET /info` report
-plugin health/version and capabilities; the current base plugin version is `0.11.0`.
+plugin health/version and capabilities; the current base plugin version is `0.12.0`.
 The HTTP bridge rejects every request carrying an `Origin` header and requires
 `Content-Type: application/json` for command POSTs. Browser access is not supported.
 These restrictions do not authenticate callers: local processes remain
@@ -134,7 +134,7 @@ and requires no open canvas.
 |---|---|
 | `krita_health` | Plugin health and version, not a document check |
 | `krita_document` | `new_canvas` (width, height, name, background), `open_file` or `save` (path), `undo`, `redo` |
-| `krita_animation` | `get_timeline`, `set_timeline`, `seek`, `create_track`, `review_frames` (sheet or onion) |
+| `krita_animation` | `get_timeline`, `set_timeline`, `seek`, `create_track`, `copy_frame`, `make_unique`, `label_frames`, `set_curve`, `get_curve`, `review_frames` |
 | `krita_draw` | `code`, optional brush defaults, `trial`, preview and mapping |
 | `krita_view` | Whole canvas by default, `region:[x,y,w,h]` for a crop, `pixel:[x,y]` for a color, or sheets and comparisons |
 | `krita_paint` | `stroke` (points or paths), `fill` (circle), `draw_shape`, `fill_polygon`, `gradient_polygon`, `clear` |
@@ -237,6 +237,40 @@ independent transparent keys, holds each for three frames and paints the middle 
   crop. Review is standalone, uses standard sRGB RGBA/U8, and leaves the playhead alone.
   Save the editable animation as a new `.kra`.
 
+### Exposure sheets and editable curves
+
+For a 24-frame blink, set the clip to 0..23 and call `krita_animation`:
+
+```json
+{"action":"create_track","name":"Eyes","sheet":[["A1",6],["A2",2],["A3",2],["A2",2],["A1",12]]}
+```
+
+Each pair is a drawing ID and a duration in frames. Paint the returned
+`drawings` entries once (A1 at 0, A2 at 6, A3 at 8). Frames 10 and 12 are
+native clones of 6 and 0, not extra paint jobs. The IDs are local to this sheet;
+keep the returned map. Optionally provide one PNG per distinct ID in first-use
+order. Use `start` to offset the sheet; omit `step` and `count`. A shorter sheet
+gets a blank key immediately after its last exposure. At most 120 entries.
+
+- `copy_frame` takes `layer_id`, an exact `source` and an empty destination `frame`.
+  Copies are independent unless `linked:true`. Scalar keys in either cell block
+  a transfer. Use `make_unique` with `layer_id` and `frame` before revising one clone.
+- `label_frames` takes `layer_id`, exact `frames` and `label` (1..8, 0 clears).
+  Clones share both pixels and color. Use `get_timeline` with `layer_id` and
+  `details:true` for [frame, color, number of other clones] rows.
+- For in-betweens, review three frames in onion mode with a shared region. Clip
+  a local correction with `select_rect`, draw on an exact key, then `deselect`.
+- `set_curve` accepts `layer_id`, `channel` and increasing `keys`, e.g. `[[0,1],[12,0]]`
+  for `opacity` (0..1). Choose `linear` (default), `hold` or `bezier` interpolation.
+  Transform channels are `x`, `y` (canvas pixels), `scale_x`, `scale_y` (factors),
+  `rotation` (Z), `rotation_x`, `rotation_y` (degrees), `shear_x` and `shear_y`.
+  Transform keys use the mask's origin. Target a mask or its parent; the first
+  write creates a mask if absent. Use its UUID if multiple masks exist. Krita
+  initializes the other transform channels too. Existing keys at the specified
+  times are updated. `get_curve` samples a channel at `frame` and lists its native keys.
+  The Animation Timeline and Animation Curves dockers may remain hidden.
+  Curves interpolate properties; draw changes in facial structure by hand.
+
 ## Jobs and recovery
 
 ```json
@@ -247,7 +281,8 @@ independent transparent keys, holds each for three frames and paints the middle 
 {"name":"krita_job","arguments":{"operation":"wait","request_id":"weave-01","timeout_ms":5000}}
 ```
 
-- Draw, batch, stroke, set_timeline, seek and create_track accept `dry_run:true` for static
+- Draw, batch, stroke, set_timeline, seek, create_track, copy_frame, make_unique,
+  label_frames and set_curve accept `dry_run:true` for static
   validation and `command_count`, `path_count` and `step_count` without GUI execution.
   It cannot check live brush availability, layer state or the eventual canvas scale.
 - Use `async:true` to enqueue and return, or supply `request_id` alone to wait synchronously
@@ -540,7 +575,7 @@ changed. Pressure operations may need multiple steps. Save checkpoints.
 
 ## Versioning and Releases
 
-The root [`version`](version) file holds a stable SemVer base (`0.11.0`, without a `v` prefix).
+The root [`version`](version) file holds a stable SemVer base (`0.12.0`, without a `v` prefix).
 
 - **`main` (stable releases)**: Pushing to `main` publishes `v<VERSION>` as a
   non-prerelease using `andelf/nightly-release`, as in LavaFishing. Reusing a

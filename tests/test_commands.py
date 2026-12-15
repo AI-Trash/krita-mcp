@@ -562,9 +562,38 @@ class CommandTests(unittest.TestCase):
         self.assertIn("displayed source: 6", reply["error"])
         self.assertEqual(doc.events, [])
 
+    def test_exposure_sheet_maps_holds_to_native_link_sources(self):
+        animation = importlib.import_module(PACKAGE + '.animation')
+        sheet = [['A1', 6], ['A2', 2], ['A3', 2], ['A2', 2], ['A1', 12]]
+        plan = compiler.prepare({'action': 'create_track', 'params': {'name': 'eyes', 'sheet': sheet, 'start': 4}})
+        sheet[0][1] = 1
+        self.assertEqual(animation.exposures(plan.params['sheet'], 4),
+                         ({'A1': 4, 'A2': 10, 'A3': 12}, [(10, 14), (4, 16)], 28))
+
+    def test_held_key_label_does_not_recolor_earlier_keys(self):
+        doc = self.document
+        doc.fullClipRangeStartTime = lambda: 0
+        doc.fullClipRangeEndTime = lambda: 23
+        self.node.animated = lambda: True
+        self.node.hasKeyframeAtTime = {0, 6, 8}.__contains__
+        reply = self.run_command('label_frames', layer_id='target', frames=[0, 7], label=4)
+        self.assertIn('displayed source: 6', reply['error'])
+        self.assertEqual(doc.events, [])
+
     def test_animation_invalid_inputs_fail_before_batch_mutations(self):
         for action, params in [
             ("create_track", {"name": "A", "count": 4, "step": 0}),
+            ("create_track", {"name": "A", "sheet": [["A1", 0]]}),
+            ("create_track", {"name": "A", "sheet": [["A1", 2]], "step": 1}),
+            ("create_track", {"name": "A", "start": 99999, "sheet": [["A", 2]]}),
+            ("create_track", {"name": "A", "sheet": [["A", 1], ["B", 2]], "files": ["x.png"]}),
+            ("copy_frame", {"layer_id": "target", "source": 3, "frame": 3}),
+            ("label_frames", {"layer_id": "target", "frames": [0], "label": 9}),
+            ("set_curve", {"layer_id": "target", "channel": "opacity", "keys": [[0, 1.2]]}),
+            ("set_curve", {"layer_id": "target", "channel": "scale_y", "keys": [[0, 0]]}),
+            ("set_curve", {"layer_id": "target", "channel": "x", "keys": [[3, 2], [2, 3]]}),
+            ("set_curve", {"layer_id": "target", "channel": "x", "keys": [[1, 0], [1, 2]]}),
+            ("get_timeline", {"details":  True}),
             ("create_track", {"name": "A", "count": 4, "start": 99999}),
             ("get_timeline", {"start": 0, "end": 4096}),
             ("set_timeline", {"fps": True}),
