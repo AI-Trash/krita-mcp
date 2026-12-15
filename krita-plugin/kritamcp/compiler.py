@@ -30,6 +30,10 @@ class Action(Enum):
     MAKE_UNIQUE = "make_unique"
     SEEK = "seek"
     REVIEW_FRAMES = "review_frames"
+    PLAYBACK = "playback"
+    KEYFRAME = "keyframe"
+    ONION_SKIN = "onion_skin"
+    EXPORT_ANIMATION = "export_animation"
     SET_COLOR = "set_color"
     LIST_RESOURCES = "list_resources"
     RUN_EXTENSION = "run_extension"
@@ -230,6 +234,10 @@ def prepare(raw: Json, *, nested: bool = False, mapping=None, space=None, sizes=
     if nested and ("context" in supplied or action is Action.CONTEXT):
         raise CommandError("Set context only on the outer batch")
     context = context_name(supplied.pop("context", "default"))
+    if nested and action in (Action.EXPORT_ANIMATION, Action.PLAYBACK):
+        raise CommandError(f"{action.value} is standalone")
+    if action in (Action.PLAYBACK, Action.ONION_SKIN, Action.KEYFRAME) and context != "default":
+        raise CommandError("Animation controls use the live GUI context")
     if nested and action is Action.REVIEW_FRAMES:
         raise CommandError("review_frames is standalone; inline images are not batch results")
     if action is Action.RUN_EXTENSION and (nested or context != "default"):
@@ -332,6 +340,12 @@ def prepare_one(action, supplied, mapping, space=None, sizes=False):
             raise CommandError(f"{key} must be boolean")
     if params.get("combine", "replace") not in ("replace", "add", "subtract", "intersect", "xor"):
         raise CommandError("Invalid selection combination")
+    if action in (Action.PLAYBACK, Action.KEYFRAME, Action.ONION_SKIN):
+        from .playback import validate
+        validate(action.value, params)
+    if action is Action.EXPORT_ANIMATION:
+        from .render import validate
+        validate(params)
     if action in (Action.GET_TIMELINE, Action.SET_TIMELINE, Action.CREATE_TRACK, Action.SEEK, Action.REVIEW_FRAMES,
                   Action.COPY_FRAME, Action.LABEL_FRAMES, Action.SET_CURVE, Action.GET_CURVE, Action.MAKE_UNIQUE):
         from .animation import validate
@@ -383,6 +397,8 @@ def prepare_one(action, supplied, mapping, space=None, sizes=False):
     if action is Action.GRADIENT_POLYGON and (params["color"] is None or params["gradient_end_color"] is None):
         raise CommandError("Gradient requires color and gradient_end_color")
     for key in ("x", "y", "x2", "y2", "direction"):
+        if key == "direction" and action is Action.KEYFRAME:
+            continue
         if key in params and params[key] is not None:
             number(params[key], key, -1e9, 1e9)
     for key in ("width", "height", "radius", "size", "line_width", "grid_spacing"):

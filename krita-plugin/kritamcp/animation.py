@@ -394,7 +394,11 @@ def execute(executor, action, p, checkpoint):
     if action in ('get_curve', 'set_curve'):
         return timeline.curve(executor, doc, p, action == 'set_curve')
     if action == "review_frames":
-        return _review(executor, doc, p, checkpoint)
+        if p['layer_id']:
+            return _review(executor, doc, p, checkpoint)
+        from .playback import clean_projection
+        with clean_projection(executor):
+            return _review(executor, doc, p, checkpoint)
     if action == "seek":
         _seek(doc, p["frame"])
     else:

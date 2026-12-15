@@ -21,6 +21,10 @@ var examples = map[string]string{
 	"make_unique":          `{"layer_id":"eyes","frame":10}`,
 	"seek":                 `{"frame":6}`,
 	"review_frames":        `{"frames":[0,3,6],"columns":3}`,
+	"playback":             `{"operation":"status"}`,
+	"keyframe":             `{"layer_id":"eyes","direction":"next"}`,
+	"onion_skin":           `{"layer_id":"eyes","enabled":true,"before":[60,25],"after":[40],"tint":75}`,
+	"export_animation":     `{"path":"/tmp/preview.gif","start":0,"end":23}`,
 	"new_canvas":           `{"width":640,"height":480}`,
 	"open_file":            `{"path":"/art/study.kra"}`,
 	"save":                 `{"path":"/art/study.kra"}`,
@@ -82,6 +86,14 @@ func resultGuide(tool, action string) string {
 		return "Detach an exact cloned key, preserving its pixels. Future edits no longer affect its siblings."
 	case "seek":
 		return "Move the shared playhead to frame, including holds. Returns the observed frame. Inspect with krita_view."
+	case "playback":
+		return "Control the native animation preview (default status). play and pause are idempotent; stop returns to the playback origin. speed_percent 25..200 and drop_frames affect preview, not document FPS. Optional inclusive start/end set a loop within the clip via the timeline selection. Reports live displayed current_frame and playing. Pause before editing."
+	case "keyframe":
+		return "Move to the previous or next exact raster key on layer_id, within the clip. No wrapping; found=false leaves the playhead unchanged."
+	case "onion_skin":
+		return "Native Krita onions. Omit settings to inspect. enabled is per animated paint layer, requires layer_id. Global master, before/after (nearest first, 0..10 opacity percentages, [] disables side), tint (0..100), past_color and future_color (#RRGGBB) persist across documents. Use review_frames mode onion for a non-mutating proof."
+	case "export_animation":
+		return "Export a new local .gif or .mp4, or PNG sequence to a new folder. Defaults to the full clip; optional inclusive start/end. Uses document FPS and a clone, ignores preview speed; silent video, GIF up to 50 fps. Standard sRGB RGBA/U8. Up to 600 frames and 256M total pixels. Use async with request_id for long jobs. No screen capture."
 	case "review_frames":
 		return "Standalone inline PNG. Sheet of composited frames or raw paint layer cels (layer_id). mode=onion needs a layer_id and three increasing frames: earlier cyan, later red, middle in original colors. Use region for a common crop. Does not move the live playhead."
 	case "list_resources", "list_brushes":

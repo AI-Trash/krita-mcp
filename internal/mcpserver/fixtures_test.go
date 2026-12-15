@@ -42,6 +42,10 @@ var toolCases = map[string]struct {
 	"make_unique":          {"animation", json.RawMessage(`{"action":"make_unique","layer_id":"eyes","frame":10}`)},
 	"seek":                 {"animation", json.RawMessage(`{"action":"seek","frame":6}`)},
 	"review_frames":        {"animation", json.RawMessage(`{"action":"review_frames","frames":[0,3,6],"columns":3}`)},
+	"playback":             {"animation", json.RawMessage(`{"action":"playback","operation":"status"}`)},
+	"keyframe":             {"animation", json.RawMessage(`{"action":"keyframe","layer_id":"eyes","direction":"next"}`)},
+	"onion_skin":           {"animation", json.RawMessage(`{"action":"onion_skin","layer_id":"eyes","enabled":true,"before":[60,25],"after":[40],"tint":75}`)},
+	"export_animation":     {"animation", json.RawMessage(`{"action":"export_animation","path":"/tmp/preview.gif","start":0,"end":23}`)},
 	"new_canvas":           {"document", json.RawMessage(`{"action":"new_canvas"}`)},
 	"set_color":            {"brush", json.RawMessage(`{"action":"set_color","color":"#123456"}`)},
 	"set_brush":            {"brush", json.RawMessage(`{"action":"set_brush","preset":"Basic","size":20,"opacity":0.8}`)},
@@ -78,7 +82,7 @@ var toolCases = map[string]struct {
 	"job":                  {"job", json.RawMessage(`{"operation":"list"}`)},
 }
 
-const defaultReply = `{"status":"ok","plugin":"kritamcp","version":"0.12.0","brushes":["Basic"],"color":"#123456","r":18,"g":52,"b":86,"name":"Art","width":800,"height":600,"path":"/tmp/canvas.png","diff_path":"/tmp/canvas_diff.png"}`
+const defaultReply = `{"status":"ok","plugin":"kritamcp","version":"0.13.0","brushes":["Basic"],"color":"#123456","r":18,"g":52,"b":86,"name":"Art","width":800,"height":600,"path":"/tmp/canvas.png","diff_path":"/tmp/canvas_diff.png"}`
 
 type receivedRequest struct {
 	Method, Path string

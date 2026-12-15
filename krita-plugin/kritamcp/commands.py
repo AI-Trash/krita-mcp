@@ -313,11 +313,12 @@ class CommandExecutor:
         if document.activeNode() not in allowed:
             raise CommandError("Active layer changed externally; stopped without changing focus")
 
-    def document(self):
+    def document(self, *, wait=True):
         document = self.app.activeDocument()
         if document is None:
             raise CommandError("No active document")
-        document.waitForDone()
+        if wait:
+            document.waitForDone()
         self.single_view(document)
         if self.batch_context is not None:
             self.batch_context.check()
@@ -715,6 +716,12 @@ class CommandExecutor:
         match command.action:
             case Action.BATCH | Action.DRAW:
                 raise CommandError("Drawing and batch execution require a prepared cursor")
+            case Action.PLAYBACK | Action.KEYFRAME | Action.ONION_SKIN:
+                from .playback import execute
+                return execute(self, command.action.value, params)
+            case Action.EXPORT_ANIMATION:
+                from .render import export_animation
+                return export_animation(self, params, checkpoint)
             case (Action.GET_TIMELINE | Action.SET_TIMELINE | Action.CREATE_TRACK | Action.SEEK | Action.REVIEW_FRAMES
                   | Action.COPY_FRAME | Action.LABEL_FRAMES | Action.SET_CURVE | Action.GET_CURVE | Action.MAKE_UNIQUE):
                 from .animation import execute

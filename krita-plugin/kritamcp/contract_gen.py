@@ -9,6 +9,7 @@ FIELDS = {
     "deselect": {},
     "draw_shape": {"fill": True, "frame": None, "height": 100, "layer_id": None, "line_width": 2.0, "shape": None, "stroke": False, "width": 100, "x": None, "x2": None, "y": None, "y2": None},
     "duplicate_layer": {"above_id": None, "layer_id": None, "name": None, "parent_id": None},
+    "export_animation": {"end": None, "path": None, "start": None},
     "fill": {"frame": None, "layer_id": None, "radius": 50, "x": None, "y": None},
     "fill_polygon": {"color": None, "feather": 0.0, "frame": None, "layer_id": None, "points": None, "preserve_alpha": False, "smooth": True},
     "fill_selection": {"color": None, "erase": None, "frame": None, "layer_id": None, "preserve_alpha": False},
@@ -19,6 +20,7 @@ FIELDS = {
     "get_curve": {"channel": None, "frame": None, "layer_id": None},
     "get_timeline": {"details": None, "end": None, "frame": None, "layer_id": None, "start": None},
     "gradient_polygon": {"color": None, "direction": 0.0, "feather": 0.0, "gradient_end_color": None, "gradient_type": "linear", "layer_id": None, "points": None, "preserve_alpha": False, "smooth": True},
+    "keyframe": {"direction": None, "layer_id": None},
     "label_frames": {"frames": None, "label": None, "layer_id": None},
     "list_brushes": {"category": None, "details": None, "engine": None, "filter": "", "limit": 20, "offset": None},
     "list_layers": {"bounds": None},
@@ -28,7 +30,9 @@ FIELDS = {
     "modify_selection": {"operation": None, "radius": None, "x": None, "y": None},
     "move_layer": {"above_id": None, "layer_id": None, "parent_id": None},
     "new_canvas": {"background": "#1a1a2e", "height": 600, "name": "New Canvas", "width": 800},
+    "onion_skin": {"after": None, "before": None, "enabled": None, "future_color": None, "layer_id": None, "master": None, "past_color": None, "tint": None},
     "open_file": {"path": None},
+    "playback": {"drop_frames": None, "end": None, "operation": "status", "speed_percent": None, "start": None},
     "preview_brush": {"blending_mode": None, "color": None, "colors": None, "eraser": None, "exact_match": None, "filename": "brush.png", "flow": None, "opacity": None, "preset": None, "presets": None, "rotation": None, "scene": None, "size": None},
     "redo": {},
     "review_frames": {"columns": 3, "frames": None, "layer_id": None, "mode": "sheet", "region": None, "thumbnail_size": 384},
@@ -50,7 +54,7 @@ FIELDS = {
     "undo": {},
     "ungroup": {"layer_id": None},
 }
-JOB_ACTIONS = frozenset({"batch", "copy_frame", "create_track", "draw", "label_frames", "make_unique", "seek", "set_curve", "set_timeline", "stroke"})
+JOB_ACTIONS = frozenset({"batch", "copy_frame", "create_track", "draw", "export_animation", "keyframe", "label_frames", "make_unique", "onion_skin", "playback", "seek", "set_curve", "set_timeline", "stroke"})
 DRAW_OPTIONS = frozenset({"blending_mode", "color", "eraser", "flow", "frame", "layer_id", "opacity", "preset", "profile", "size"})
 BLENDS = ["normal","multiply","screen","add","overlay"]
 RESOURCE_KINDS = ["preset","brush","gradient","pattern","palette","workspace","filter","filter_strategy","color_model","color_depth","profile","extension"]

@@ -112,7 +112,11 @@ func parseAction(action string, fields Object) (Command, error) {
 		return Command{}, invalid("frame", "targeted painting requires layer_id")
 	}
 	switch action {
-	case "get_timeline", "set_timeline":
+	case "onion_skin":
+		if fields["enabled"] != nil && fields["layer_id"] == nil {
+			return Command{}, invalid("enabled", "supply layer_id for the native layer switch")
+		}
+	case "get_timeline", "set_timeline", "playback", "export_animation":
 		if string(fields["details"]) == "true" && fields["layer_id"] == nil {
 			return Command{}, invalid("details", "supply layer_id to inspect key labels and clone counts")
 		}
@@ -122,6 +126,9 @@ func parseAction(action string, fields Object) (Command, error) {
 		if fields["start"] != nil {
 			start, _ := strconv.Atoi(string(fields["start"]))
 			end, _ := strconv.Atoi(string(fields["end"]))
+			if action == "export_animation" && end-start >= 600 {
+				return Command{}, invalid("end", "export at most 600 frames")
+			}
 			if start > end || (action == "get_timeline" && end-start >= 4096) {
 				return Command{}, invalid("end", "expected ordered range; queries limited to 4096 frames")
 			}
@@ -300,7 +307,7 @@ func parseAction(action string, fields Object) (Command, error) {
 		}
 		aliases := make(map[string]bool)
 		for index, entry := range entries {
-			if _, known := actionSchemas[entry.Action]; !known || entry.Action == "batch" || entry.Action == "context" || entry.Action == "job" || entry.Action == "run_extension" || entry.Action == "review_frames" {
+			if _, known := actionSchemas[entry.Action]; !known || entry.Action == "batch" || entry.Action == "context" || entry.Action == "job" || entry.Action == "run_extension" || entry.Action == "review_frames" || entry.Action == "export_animation" || entry.Action == "playback" {
 				return Command{}, invalid("commands", fmt.Sprintf("Invalid batch action at index %d: %s", index, entry.Action))
 			}
 			values, err := decodeFields(entry.Params)

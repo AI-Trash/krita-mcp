@@ -65,6 +65,9 @@ func makeContracts() map[string]*Schema {
 	feedbackRegion := object(map[string]*Schema{"region": region, "scale": zoom, "layer_id": nonempty, "overview": flag, "mirror": flag}, "region")
 	frame := &Schema{Type: "integer", Minimum: pointer(0.0), Maximum: pointer(99999.0)}
 	interval := &Schema{Type: "integer", Minimum: pointer(1.0), Maximum: pointer(100000.0)}
+	percent := &Schema{Type: "integer", Minimum: pointer(0.0), Maximum: pointer(100.0)}
+	opacities := &Schema{Type: "array", Items: percent, MaxItems: 10}
+	tintColor := matching(`^#[0-9a-fA-F]{6}$`)
 	channel := enumeration("opacity", "x", "y", "scale_x", "scale_y", "rotation", "shear_x", "shear_y", "rotation_x", "rotation_y")
 	canvasRegion := object(map[string]*Schema{"rect": region, "scale": zoom, "label": text}, "rect")
 	requestID := nonblank(128)
@@ -102,6 +105,17 @@ func makeContracts() map[string]*Schema {
 		}, "layer_id", "channel"),
 		"make_unique": object(map[string]*Schema{"layer_id": nonempty, "frame": frame}, "layer_id", "frame"),
 		"seek":        object(map[string]*Schema{"frame": frame}, "frame"),
+		"playback": object(map[string]*Schema{
+			"operation": defaulted(enumeration("status", "play", "pause", "stop"), `"status"`),
+			"start":     frame, "end": frame, "drop_frames": flag,
+			"speed_percent": {Type: "integer", Minimum: pointer(25.0), Maximum: pointer(200.0)},
+		}),
+		"keyframe": object(map[string]*Schema{"layer_id": nonempty, "direction": enumeration("previous", "next")}, "layer_id", "direction"),
+		"onion_skin": object(map[string]*Schema{
+			"layer_id": nonempty, "enabled": flag, "master": flag, "before": opacities, "after": opacities,
+			"tint": percent, "past_color": tintColor, "future_color": tintColor,
+		}),
+		"export_animation": object(map[string]*Schema{"path": nonempty, "start": frame, "end": frame}, "path"),
 		"review_frames": object(map[string]*Schema{
 			"frames": {Type: "array", Items: frame, MinItems: 1, MaxItems: 16}, "layer_id": nonempty,
 			"mode": defaulted(enumeration("sheet", "onion"), `"sheet"`), "region": region,
@@ -243,7 +257,7 @@ func makeContracts() map[string]*Schema {
 	for _, action := range []string{"get_canvas", "get_canvas_region", "preview_brush"} {
 		schemas[action].Properties["inline"] = flag
 	}
-	for _, action := range []string{"draw", "batch", "stroke", "set_timeline", "create_track", "copy_frame", "make_unique", "label_frames", "set_curve", "seek"} {
+	for _, action := range []string{"draw", "batch", "stroke", "set_timeline", "create_track", "copy_frame", "make_unique", "label_frames", "set_curve", "seek", "playback", "keyframe", "onion_skin", "export_animation"} {
 		fields := schemas[action].Properties
 		fields["async"], fields["request_id"], fields["dry_run"] = flag, requestID, flag
 	}
@@ -262,7 +276,7 @@ func makeContracts() map[string]*Schema {
 // Put the broadest variant first (e.g. stroke also accepts pressure points).
 // Dispatch validates against the chosen action, including its required fields.
 var groups = map[string][]string{
-	"animation": {"get_timeline", "set_timeline", "create_track", "copy_frame", "label_frames", "set_curve", "get_curve", "make_unique", "seek", "review_frames"},
+	"animation": {"get_timeline", "set_timeline", "create_track", "copy_frame", "label_frames", "set_curve", "get_curve", "make_unique", "seek", "review_frames", "playback", "keyframe", "onion_skin", "export_animation"},
 	"catalog":   {"list_resources", "run_extension"},
 	"document":  {"new_canvas", "open_file", "save", "undo", "redo"},
 	"layer":     {"list_layers", "set_layer_properties", "create_layer", "create_group", "set_active_layer", "move_layer", "duplicate_layer", "transform_layer", "merge_down", "ungroup", "delete_layer"},

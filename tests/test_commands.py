@@ -529,6 +529,48 @@ class CommandTests(unittest.TestCase):
     def run_command(self, action, **params):
         return self.executor.execute({"action": action, "params": params})
 
+    def test_key_navigation_uses_exact_keys_and_preserves_boundaries(self):
+        doc = self.document
+        doc.time = 7
+        doc.currentTime = lambda: doc.time
+        doc.setCurrentTime = lambda t: setattr(doc, 'time', t)
+        doc.fullClipRangeStartTime = lambda: 3
+        doc.fullClipRangeEndTime = lambda: 11
+        self.node.animated = lambda: True
+        self.node.hasKeyframeAtTime = {0, 6, 10, 12}.__contains__
+        for direction, expected, found in [('previous', 6, True), ('previous', 6, False),
+                                            ('next', 10, True), ('next', 10, False)]:
+            result = self.run_command('keyframe', layer_id='target', direction=direction)
+            self.assertEqual((result['current_frame'], doc.time, result['found']), (expected, expected, found))
+
+    def test_transport_errors_precede_timeline_or_export_mutations(self):
+        for action, params in [
+            ("playback", {"operation": "toggle"}),
+            ("playback", {"speed_percent": 201}),
+            ("playback", {"speed_percent": 24}),
+            ("playback", {"start": 0}),
+            ("playback", {"start": 7, "end": 4}),
+            ("keyframe", {"direction": "backward", "layer_id": "alpha"}),
+            ("onion_skin", {"enabled": True}),
+            ("onion_skin", {"layer_id": "a", "master": 1}),
+            ("onion_skin", {"after": [25, 101]}),
+            ("onion_skin", {"before": [10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10]}),
+            ("onion_skin", {"past_color": "#1234"}),
+            ("onion_skin", {"tint": 101}),
+            ("export_animation", {"path": "/tmp/movie.mp4", "start": 4, "end": 604}),
+            ("export_animation", {"path": "/tmp/movie.gif", "end": 3}),
+            ('export_animation', {'path': 'movie.webm'}),
+        ]:
+            with self.subTest(action=action, params=params):
+                self.assertFalse(self.run_command(action, **params)['execution_started'])
+        self.assertEqual(self.document.events, [])
+
+    def test_onion_directions_can_be_disabled_independently(self):
+        values = [60, 0, 20]
+        planned = compiler.prepare({'action': 'onion_skin', 'params': {'before': values, 'after': []}})
+        values.clear()
+        self.assertEqual((planned.params['before'], planned.params['after']), ((60, 0, 20), ()))
+
     def test_animation_playback_includes_the_last_frame(self):
         doc = self.document
         doc.framesPerSecond = lambda: 24

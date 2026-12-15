@@ -17,7 +17,7 @@ MCP client -> krita-mcp (Go stdio binary) -> loopback HTTP -> Krita Python plugi
 - `krita-plugin/kritamcp/`: HTTP handoff and native painting on Krita's GUI thread,
   geometry preparation, generated polygon layers and selection masking, and preview export.
 
-Version 0.12.0 changes the tool surface. Update the Python plugin and Go binary together,
+Version 0.13.0 changes the tool surface. Update the Python plugin and Go binary together,
 restart Krita and refresh tool discovery. No model calls or API keys are required.
 
 ## Installation
@@ -100,7 +100,7 @@ For Claude Desktop or another stdio MCP client, pass the absolute executable pat
 
 The server communicates with the plugin using `POST /` and
 `{"action": "stroke", "params": {...}}`. `GET /health` and `GET /info` report
-plugin health/version and capabilities; the current base plugin version is `0.12.0`.
+plugin health/version and capabilities; the current base plugin version is `0.13.0`.
 The HTTP bridge rejects every request carrying an `Origin` header and requires
 `Content-Type: application/json` for command POSTs. Browser access is not supported.
 These restrictions do not authenticate callers: local processes remain
@@ -134,7 +134,7 @@ and requires no open canvas.
 |---|---|
 | `krita_health` | Plugin health and version, not a document check |
 | `krita_document` | `new_canvas` (width, height, name, background), `open_file` or `save` (path), `undo`, `redo` |
-| `krita_animation` | `get_timeline`, `set_timeline`, `seek`, `create_track`, `copy_frame`, `make_unique`, `label_frames`, `set_curve`, `get_curve`, `review_frames` |
+| `krita_animation` | `get_timeline`, `set_timeline`, `seek`, `create_track`, `copy_frame`, `make_unique`, `label_frames`, `set_curve`, `get_curve`, `review_frames`, `playback`, `keyframe`, `onion_skin`, `export_animation` |
 | `krita_draw` | `code`, optional brush defaults, `trial`, preview and mapping |
 | `krita_view` | Whole canvas by default, `region:[x,y,w,h]` for a crop, `pixel:[x,y]` for a color, or sheets and comparisons |
 | `krita_paint` | `stroke` (points or paths), `fill` (circle), `draw_shape`, `fill_polygon`, `gradient_polygon`, `clear` |
@@ -237,6 +237,40 @@ independent transparent keys, holds each for three frames and paints the middle 
   crop. Review is standalone, uses standard sRGB RGBA/U8, and leaves the playhead alone.
   Save the editable animation as a new `.kra`.
 
+### Playback and export
+
+Use `krita_animation` directly. No screen recording, accessibility permission or
+OS automation is needed. Check pixels with `review_frames` or `krita_view`; use
+playback to watch the animation in Krita.
+
+- `{"action":"playback","operation":"play","start":8,"end":23,"speed_percent":50,"drop_frames":false}`
+  loops that inclusive range at half speed. This selects the range on the timeline
+  and moves an out-of-range playhead to the start. Clip duration and document FPS
+  stay unchanged. Pause before changing the loop. Timeline selection can change
+  the loop later. Speed is 25–200%; dropping frames is a shared Krita setting.
+  Use `pause` to hold the displayed frame and `stop` to return to the playback origin.
+  Omit `operation` to read `playing`, the displayed `current_frame`, speed, drop mode and ranges.
+- `{"action":"keyframe","layer_id":"UUID","direction":"previous"}` moves to the
+  strictly previous raster key, including the source of a hold. Use `next` for
+  the other direction. No wrap: `found:false` leaves the playhead in place.
+- `{"action":"onion_skin","layer_id":"UUID","enabled":true,"master":true,"before":[60,25],"after":[40],"tint":75,"past_color":"#00b5cb","future_color":"#ed445b"}`
+  toggles the native lightbulb on an animated paint layer with a transparent
+  background. Only `enabled` is layer-specific. The other controls are **shared
+  Krita preferences**. Read them first by omitting settings; keep the reply to
+  restore them. Each side lists up to 10 opacity percentages, nearest first;
+  zero skips a neighbor and `[]` disables a side. For a temporary proof, use
+  `review_frames` with `mode:"onion"`. The animation dockers can stay hidden.
+- `{"action":"export_animation","path":"/tmp/preview.mp4","start":0,"end":47,"async":true,"request_id":"shot-1"}`
+  writes a silent MP4 (odd dimensions padded to even), looping GIF (up to 50 fps)
+  or, for a new directory path without an extension, numbered PNGs such as
+  `frame-00000.png`. Provide an existing parent and a new destination. Uses the
+  full clip by default, document FPS and a clone. Previews do not change the live
+  playhead. GIF and MP4 require FFmpeg bundled with Krita or on PATH. Standard
+  sRGB RGBA/U8 only; at most 600 frames, 16M pixels per frame and 256M total.
+
+Playback and export are standalone. Use the live GUI context for the transport,
+key navigation and native onion controls. All four support job controls.
+
 ### Exposure sheets and editable curves
 
 For a 24-frame blink, set the clip to 0..23 and call `krita_animation`:
@@ -282,7 +316,7 @@ gets a blank key immediately after its last exposure. At most 120 entries.
 ```
 
 - Draw, batch, stroke, set_timeline, seek, create_track, copy_frame, make_unique,
-  label_frames and set_curve accept `dry_run:true` for static
+  label_frames, set_curve, playback, keyframe, onion_skin and export_animation accept `dry_run:true` for static
   validation and `command_count`, `path_count` and `step_count` without GUI execution.
   It cannot check live brush availability, layer state or the eventual canvas scale.
 - Use `async:true` to enqueue and return, or supply `request_id` alone to wait synchronously
@@ -575,7 +609,7 @@ changed. Pressure operations may need multiple steps. Save checkpoints.
 
 ## Versioning and Releases
 
-The root [`version`](version) file holds a stable SemVer base (`0.12.0`, without a `v` prefix).
+The root [`version`](version) file holds a stable SemVer base (`0.13.0`, without a `v` prefix).
 
 - **`main` (stable releases)**: Pushing to `main` publishes `v<VERSION>` as a
   non-prerelease using `andelf/nightly-release`, as in LavaFishing. Reusing a
