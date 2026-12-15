@@ -1,7 +1,7 @@
 package mcpserver
 
 var descriptions = map[string]string{
-	"health":    "Check the Krita HTTP bridge and its version (not the MCP binary). Does not require a canvas.",
+	"health":    "Check Krita MCP installation and updates: server and plugin versions, paths, official repository, stable and snapshot releases. No canvas needed. Server and release info remains available if Krita is offline.",
 	"context":   `Per-document drawing state. Example: {"operation":"create","context":"ink","coordinate_space":[800,600]}. Omitted/default context uses the live GUI. Same name shares active layer, brush, color, selection and coordinate defaults. All share pixels, layer tree, history and files. Clone to name; reset/delete keeps artwork.`,
 	"document":  `Use flat fields, e.g. {"action":"new_canvas","width":800,"height":600,"background":"#00000000"} (4M pixels max). open_file and save need a local path; use .kra for layers. undo/redo request one history step; inspect with krita_view.`,
 	"animation": `Inclusive, zero-based. get_timeline, set_timeline, seek, keyframe, create_track (count/step or sheet IDs), copy_frame, make_unique, label_frames, set_curve/get_curve. playback: status/play/pause/stop, loop and speed. onion_skin: native controls. Use review_frames (sheet or onion) and export_animation for direct visual checks; no desktop automation or screenshots needed.`,

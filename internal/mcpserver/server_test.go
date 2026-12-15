@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -10,9 +11,10 @@ import (
 
 func TestStdio_whenBuiltBinary_allToolsRoundTrip(t *testing.T) {
 	plugin := newPlugin(t)
-	session := connectBinary(t, plugin, buildBinary(t))
+	binary := buildBinary(t)
+	session := connectBinary(t, plugin, binary)
 	info := session.InitializeResult().ServerInfo
-	if info.Name != "krita-mcp" || info.Version != "parity-test" || !strings.Contains(info.Description, "abc123") {
+	if info.Name != "krita-mcp" || info.Version != "parity-test" || info.WebsiteURL != "https://github.com/AI-Trash/krita-mcp" || !strings.Contains(info.Description, "abc123") {
 		t.Fatalf("build metadata missing: %+v", info)
 	}
 	for action, tc := range toolCases {
@@ -43,8 +45,58 @@ func TestStdio_whenBuiltBinary_allToolsRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		assertJSON(t, json.RawMessage(result.Content[0].(*mcp.TextContent).Text), encoded)
+		if action == "health" {
+			var reply map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &reply); err != nil {
+				t.Fatal(err)
+			}
+			var server, update map[string]string
+			if err := json.Unmarshal(reply["server"], &server); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(reply["update"], &update); err != nil {
+				t.Fatal(err)
+			}
+			wantFile, err := os.Stat(binary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotFile, err := os.Stat(server["executable"])
+			if err != nil || !os.SameFile(gotFile, wantFile) || server["version"] != info.Version || server["commit"] != "abc123" {
+				t.Fatalf("wrong running server: %v", server)
+			}
+			if update["repository"] != info.WebsiteURL || update["stable"] != info.WebsiteURL+"/releases/latest" || update["snapshot"] != info.WebsiteURL+"/releases/tag/snapshot" || update["instructions"] == "" {
+				t.Fatalf("missing release sources: %v", update)
+			}
+			delete(reply, "server")
+			delete(reply, "update")
+			encoded, err = json.Marshal(reply)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
 		assertJSON(t, encoded, json.RawMessage(defaultReply))
-		assertJSON(t, json.RawMessage(result.Content[0].(*mcp.TextContent).Text), json.RawMessage(defaultReply))
+	}
+}
+
+func TestHealthWhenKritaOffline(t *testing.T) {
+	plugin := newPlugin(t)
+	session := connectMemory(t, plugin)
+	plugin.server.Close()
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "krita_health", Arguments: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply struct {
+		Error, Version, Plugin string
+		Server, Update         map[string]string
+	}
+	if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &reply); err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError || reply.Error == "" || reply.Version != "" || reply.Plugin != "" || reply.Server["version"] != "test" || reply.Update["stable"] == "" {
+		t.Fatalf("offline discovery: %+v", reply)
 	}
 }
 

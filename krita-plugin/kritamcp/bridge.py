@@ -7,6 +7,7 @@ from enum import Enum
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+from pathlib import Path
 import socket
 from socketserver import ThreadingMixIn
 from sys import getsizeof
@@ -18,7 +19,8 @@ from uuid import uuid4
 
 Json: TypeAlias = str | int | float | bool | None | list["Json"] | dict[str, "Json"]
 Result: TypeAlias = dict[str, Json]
-VERSION: Final = "0.13.0"
+VERSION: Final = "0.14.0"
+_PLUGIN_DIR: Final = str(Path(__file__).absolute().parent)
 MAX_PENDING: Final = 32
 MAX_FINISHED: Final = 128
 MAX_RESULT_BYTES: Final = 64 * 1024 * 1024
@@ -480,9 +482,9 @@ class PaintRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         match urlsplit(self.path).path:
             case "/health":
-                self.send_json_response({"status": "ok", "plugin": "kritamcp", "version": VERSION})
+                self.send_json_response({"status": "ok", "plugin": "kritamcp", "version": VERSION, "plugin_dir": _PLUGIN_DIR})
             case "/info":
-                self.send_json_response({"status": "ok", "version": VERSION, **self.server.info})
+                self.send_json_response({"status": "ok", "version": VERSION, "plugin_dir": _PLUGIN_DIR, **self.server.info})
             case _:
                 self.send_json_response({"error": "Unknown endpoint"}, 404)
 

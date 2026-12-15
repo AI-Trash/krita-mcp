@@ -17,8 +17,22 @@ MCP client -> krita-mcp (Go stdio binary) -> loopback HTTP -> Krita Python plugi
 - `krita-plugin/kritamcp/`: HTTP handoff and native painting on Krita's GUI thread,
   geometry preparation, generated polygon layers and selection masking, and preview export.
 
-Version 0.13.0 changes the tool surface. Update the Python plugin and Go binary together,
-restart Krita and refresh tool discovery. No model calls or API keys are required.
+## Updates
+
+Call `krita_health` with `{}` before updating. The running Go server reports
+`server.version`, `server.executable`, `server.os` and `server.arch`. The loaded Python
+plugin reports `version` and, from 0.14.0, `plugin_dir`. These are running versions;
+replacing files does not reload either process. Older plugins omit the path. If
+Krita is offline, the tool returns the connection error with `server` and `update`
+metadata. Discovery does not contact GitHub. The MCP handshake also identifies the
+[official repository](https://github.com/AI-Trash/krita-mcp) in `serverInfo.websiteUrl`.
+
+Use the [latest stable release](https://github.com/AI-Trash/krita-mcp/releases/latest)
+(`update.stable`) by default, or `update.snapshot` for development builds. Verify
+both archives against the same release's `SHA256SUMS`. Preserve open work and quit
+Krita before replacing the executable, the entire `kritamcp` folder and the adjacent
+`kritamcp.desktop`. Restart Krita, reconnect the MCP client, and call `krita_health`
+again to confirm both versions. No model calls or API keys are required.
 
 ## Installation
 
@@ -100,7 +114,7 @@ For Claude Desktop or another stdio MCP client, pass the absolute executable pat
 
 The server communicates with the plugin using `POST /` and
 `{"action": "stroke", "params": {...}}`. `GET /health` and `GET /info` report
-plugin health/version and capabilities; the current base plugin version is `0.13.0`.
+plugin health/version, installation directory and capabilities; the current base plugin version is `0.14.0`.
 The HTTP bridge rejects every request carrying an `Origin` header and requires
 `Content-Type: application/json` for command POSTs. Browser access is not supported.
 These restrictions do not authenticate callers: local processes remain
@@ -132,7 +146,7 @@ and requires no open canvas.
 
 | Tool | Actions or direct arguments |
 |---|---|
-| `krita_health` | Plugin health and version, not a document check |
+| `krita_health` | Server and plugin versions, installation paths, repository and update instructions; no canvas required |
 | `krita_document` | `new_canvas` (width, height, name, background), `open_file` or `save` (path), `undo`, `redo` |
 | `krita_animation` | `get_timeline`, `set_timeline`, `seek`, `create_track`, `copy_frame`, `make_unique`, `label_frames`, `set_curve`, `get_curve`, `review_frames`, `playback`, `keyframe`, `onion_skin`, `export_animation` |
 | `krita_draw` | `code`, optional brush defaults, `trial`, preview and mapping |

@@ -32,8 +32,7 @@ func main() {
 	defer stop()
 	client := kritaclient.New(kritaclient.URLFromEnv())
 	defer client.Close()
-	server := mcpserver.New(&mcp.Implementation{Name: "krita-mcp", Version: version,
-		Description: fmt.Sprintf("Krita MCP bridge (commit %s, built %s)", commit, date)}, client)
+	server := mcpserver.New(version, commit, date, client)
 	if err := server.Run(ctx, &mcp.StdioTransport{MaxLineLength: -1}); err != nil && ctx.Err() == nil {
 		slog.Error("MCP server stopped", "error", err)
 		os.Exit(1)

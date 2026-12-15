@@ -370,6 +370,9 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
         self.assertEqual((status, info_status), (200, 200))
         self.assertEqual(health["status"], "ok")
+        self.assertEqual(health["plugin_dir"], str(SOURCE.parent))
+        self.assertEqual(info["plugin_dir"], health["plugin_dir"])
+        self.assertEqual(info["version"], health["version"])
         self.assertEqual(info["commands"], ["undo"])
 
     def test_post_runs_only_when_main_thread_drains_queue(self):

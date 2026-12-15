@@ -82,7 +82,7 @@ var toolCases = map[string]struct {
 	"job":                  {"job", json.RawMessage(`{"operation":"list"}`)},
 }
 
-const defaultReply = `{"status":"ok","plugin":"kritamcp","version":"0.13.0","brushes":["Basic"],"color":"#123456","r":18,"g":52,"b":86,"name":"Art","width":800,"height":600,"path":"/tmp/canvas.png","diff_path":"/tmp/canvas_diff.png"}`
+const defaultReply = `{"status":"ok","plugin":"kritamcp","version":"0.14.0","brushes":["Basic"],"color":"#123456","r":18,"g":52,"b":86,"name":"Art","width":800,"height":600,"path":"/tmp/canvas.png","diff_path":"/tmp/canvas_diff.png"}`
 
 type receivedRequest struct {
 	Method, Path string
@@ -135,7 +135,7 @@ func connectMemory(t *testing.T, plugin *pluginFixture) *mcp.ClientSession {
 	t.Helper()
 	httpClient := kritaclient.New(plugin.server.URL)
 	t.Cleanup(httpClient.Close)
-	server := New(&mcp.Implementation{Name: "krita-mcp", Version: "test"}, httpClient)
+	server := New("test", "none", "unknown", httpClient)
 	first, second := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(t.Context(), first, nil)
 	if err != nil {
