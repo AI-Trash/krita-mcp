@@ -20,6 +20,9 @@ class Action(Enum):
     TRANSFORM_LAYER = "transform_layer"
     MODIFY_SELECTION = "modify_selection"
     NEW_CANVAS = "new_canvas"
+    LIST_TABS = "list_tabs"
+    SWITCH_TAB = "switch_tab"
+    DIFF = "diff"
     GET_TIMELINE = "get_timeline"
     SET_TIMELINE = "set_timeline"
     CREATE_TRACK = "create_track"
@@ -96,6 +99,7 @@ DEFAULTS[Action.CREATE_LAYER].update(locked=False, inherit_alpha=False, opacity=
 DEFAULTS[Action.GET_CANVAS].update(mirror=False, scale=1, columns=2, mode="canvas", thumbnail_size=128, offset=0, limit=16)
 DEFAULTS[Action.FILL_SELECTION].update(erase=False)
 DEFAULTS[Action.GET_CANVAS_REGION].update(mirror=False, scale=1)
+DEFAULTS[Action.DIFF].update(scale=1)
 for _action in (Action.SELECT_RECT, Action.SELECT_ELLIPSE, Action.SELECT_POLYGON, Action.SELECT_BY_ALPHA):
     DEFAULTS[_action]["combine"] = "replace"
 MAPPABLE = POINT_ACTIONS | {Action.SELECT_RECT, Action.SELECT_ELLIPSE, Action.GET_CANVAS,
@@ -116,6 +120,7 @@ class Command:
     sizes: bool = False
     context: str = "default"
     use_defaults: bool = False
+    path_scope: Mapping | None = None
 
     def response(self, result: Result) -> Result:
         if self.result_mode == "full":
@@ -219,7 +224,12 @@ def management(context, supplied):
     return Command(Action.CONTEXT, MappingProxyType(dict(supplied, context=context)), context=context)
 
 
-def prepare(raw: Json, *, nested: bool = False, mapping=None, space=None, sizes=False) -> Command:
+@dataclass(frozen=True, slots=True)
+class PathLookup:
+    context: str
+
+
+def prepare(raw: Json, *, nested: bool = False, mapping=None, space=None, sizes=False, path_lookup=None) -> Command:
     """Normalize multi-path inputs to independent commands before queueing."""
     if not isinstance(raw, dict) or set(raw) - {"action", "params"}:
         raise CommandError("Expected action/params object")
@@ -234,7 +244,8 @@ def prepare(raw: Json, *, nested: bool = False, mapping=None, space=None, sizes=
     if nested and ("context" in supplied or action is Action.CONTEXT):
         raise CommandError("Set context only on the outer batch")
     context = context_name(supplied.pop("context", "default"))
-    if nested and action in (Action.EXPORT_ANIMATION, Action.PLAYBACK):
+    if nested and action in (Action.EXPORT_ANIMATION, Action.PLAYBACK,
+                              Action.LIST_TABS, Action.SWITCH_TAB, Action.DIFF):
         raise CommandError(f"{action.value} is standalone")
     if action in (Action.PLAYBACK, Action.ONION_SKIN, Action.KEYFRAME) and context != "default":
         raise CommandError("Animation controls use the live GUI context")
@@ -285,7 +296,21 @@ def prepare(raw: Json, *, nested: bool = False, mapping=None, space=None, sizes=
         code = supplied.pop("code", None)
         if not isinstance(code, str):
             raise CommandError("draw needs code and supported brush options")
-        entries = compile_drawing(code, supplied)
+        scope = path_lookup(context) if path_lookup and "@" in code else None
+        variables = dict(scope) if scope is not None else None
+        entries = compile_drawing(code, supplied, variables)
+        draw_params = {"trial": trial}
+        if variables is not None:
+            updates = {k: v for k, v in variables.items() if scope.get(k) is not v}
+            if updates:
+                if nested:
+                    raise CommandError("Define @paths in a standalone draw before the batch")
+                draw_params["saved_paths"] = MappingProxyType(updates)
+        if not entries:
+            if trial or supplied or mapping or space:
+                raise CommandError("A path definition alone takes no paint, trial or coordinate options")
+            return Command(Action.DRAW, MappingProxyType(draw_params), context=context, path_scope=scope,
+                           result_mode=mode)
         if trial:
             entries.insert(0, {"action": "create_layer", "params": {"name": trial}})
         children = tuple(prepare_one(Action(entry["action"]), entry["params"], mapping, space, sizes)
@@ -293,7 +318,7 @@ def prepare(raw: Json, *, nested: bool = False, mapping=None, space=None, sizes=
         check_draw_budget(children)
         if preview and preview.get("source") == "layer" and supplied.get("layer_id"):
             preview = dict(preview, layer_id=supplied["layer_id"])
-        return Command(Action.BATCH, MappingProxyType({"trial": trial}), children, preview=preview,
+        return Command(Action.BATCH, MappingProxyType(draw_params), children, preview=preview, path_scope=scope,
                        result_mode=mode, context=context, space=space, use_defaults=not (space or mapping))
     if action is Action.STROKE and "paths" in supplied:
         paths = supplied.pop("paths")
@@ -309,18 +334,29 @@ def prepare(raw: Json, *, nested: bool = False, mapping=None, space=None, sizes=
         from .coordinates import check_references
         children = []
         defined = set()
+        scope = None
+
+        def batch_paths(_):
+            nonlocal scope
+            if scope is None:
+                scope = path_lookup(context)
+            return scope
+
         for raw_child in commands:
             check_references(raw_child, defined)
             entry = raw_child.copy()
             name = entry.pop("as", None)
-            child = prepare(entry, nested=True, mapping=mapping, space=space, sizes=sizes)
+            child = prepare(entry, nested=True, mapping=mapping, space=space, sizes=sizes,
+                            path_lookup=batch_paths if path_lookup else None)
             if name:
                 child = replace(child, alias=name)
             if child.is_batch:
                 children.extend(child.children)
             else:
                 children.append(child)
-        return Command(action, MappingProxyType({}), tuple(children), preview=preview, result_mode=mode,
+        if scope is not None and any(c.action in (Action.NEW_CANVAS, Action.OPEN_FILE) for c in children):
+            raise CommandError("Use saved paths after switching documents, in a separate request")
+        return Command(action, MappingProxyType({}), tuple(children), preview=preview, result_mode=mode, path_scope=scope,
                        space=space, context=context, use_defaults=not (space or mapping))
     command = prepare_one(action, supplied, mapping, space, sizes)
     return replace(command, preview=preview, result_mode=mode, context=context) if preview or mode != "summary" or context != "default" else command
@@ -335,6 +371,11 @@ def prepare_one(action, supplied, mapping, space=None, sizes=False):
     if set(supplied) - DEFAULTS[action].keys():
         raise CommandError("Invalid or unknown parameters")
     params = DEFAULTS[action] | supplied
+    if action is Action.SWITCH_TAB:
+        text(params["tab_id"], "tab_id")
+    if action is Action.DIFF:
+        from .proof import validate_diff
+        validate_diff(params)
     for key in ("locked", "inherit_alpha", "bounds", "mirror"):
         if params.get(key) is not None and type(params[key]) is not bool:
             raise CommandError(f"{key} must be boolean")

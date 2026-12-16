@@ -114,7 +114,7 @@ For Claude Desktop or another stdio MCP client, pass the absolute executable pat
 
 The server communicates with the plugin using `POST /` and
 `{"action": "stroke", "params": {...}}`. `GET /health` and `GET /info` report
-plugin health/version, installation directory and capabilities; the current base plugin version is `0.14.0`.
+plugin health/version, installation directory and capabilities; the current base plugin version is `0.15.0`.
 The HTTP bridge rejects every request carrying an `Origin` header and requires
 `Content-Type: application/json` for command POSTs. Browser access is not supported.
 These restrictions do not authenticate callers: local processes remain
@@ -130,6 +130,12 @@ unauthenticated, so the bridge is not a secure remote service.
 Changing the plugin port requires a matching client URL. Application launchers
 may not inherit variables set only in an unrelated terminal.
 
+For separate Krita processes, launch each with its own port, for example
+`KRITA_MCP_PORT=5680 krita --nosplash` and `KRITA_URL=http://127.0.0.1:5680 krita-mcp`.
+On macOS launch `/Applications/krita.app/Contents/MacOS/krita` directly. Check
+`krita_health` before painting. A port separates connections, not preferences,
+resources or output files; use separate profiles or distinct output names.
+
 ## Tools
 
 Use **krita_draw** for a few strokes, look at the returned PNG, then send the next
@@ -141,13 +147,13 @@ use `{action, params, as?}` with the same action names.
 
 For an action's input schema, defaults and example, read the MCP resource
 `krita://help/<action>`, e.g. `krita://help/stroke` or `krita://help/transform_layer`.
-View topics are `get_canvas`, `get_canvas_region` and `get_color_at`. Help is local
+View topics are `get_canvas`, `get_canvas_region`, `get_color_at` and `diff`. Help is local
 and requires no open canvas.
 
 | Tool | Actions or direct arguments |
 |---|---|
 | `krita_health` | Server and plugin versions, installation paths, repository and update instructions; no canvas required |
-| `krita_document` | `new_canvas` (width, height, name, background), `open_file` or `save` (path), `undo`, `redo` |
+| `krita_document` | `list_tabs`, `switch_tab` (tab_id), `new_canvas` (width, height, name, background), `open_file` or `save` (path), `undo`, `redo` |
 | `krita_animation` | `get_timeline`, `set_timeline`, `seek`, `create_track`, `copy_frame`, `make_unique`, `label_frames`, `set_curve`, `get_curve`, `review_frames`, `playback`, `keyframe`, `onion_skin`, `export_animation` |
 | `krita_draw` | `code`, optional brush defaults, `trial`, preview and mapping |
 | `krita_view` | Whole canvas by default, `region:[x,y,w,h]` for a crop, `pixel:[x,y]` for a color, or sheets and comparisons |
@@ -164,6 +170,11 @@ Coordinates are canvas pixels from the top left, x right and y down. Hex colors 
 `#RGB`, `#RRGGBB` or Qt's alpha-first `#AARRGGBB`. Use one view per document.
 New canvases start on a transparent paint layer above the background. Use absolute
 local paths and save to a fresh `.kra` to keep layers. Save an image extension for export.
+
+Use `krita_document` with `{"action":"list_tabs"}`, then
+`{"action":"switch_tab","tab_id":"…"}` using a returned ID. IDs identify open
+views, even with identical names. Closing a tab invalidates its ID. Switching
+is standalone and changes GUI focus for anyone using this Krita instance.
 
 ## Draw, inspect, refine
 
@@ -184,6 +195,13 @@ local paths and save to a fresh `.kra` to keep layers. Save an image extension f
   `taper M...` makes a variable-width filled outline in one native call (requires size,
   defaults to hair). `fill M...` closes and fills a contour. Both fills use color and
   target, not brush texture; disable erasing and use unit opacity and flow.
+- `path @arc M10 40 Q30 0 50 40` saves the original geometry in the current
+  document and painting context. A later `use @arc -1 0 0 1 110 0` mirrors it
+  using that call's brush, ink and coordinate system. Redefine it to change
+  future uses only. Definitions work alone or with paint in a standalone draw;
+  batches can read saved paths. Only successful draws publish definitions.
+  Context get lists saved names; clone copies them, reset clears them. Limit:
+  64 names and 4096 control points per context, in memory until document close.
 - `path name M...` stores geometry only for this call. `use name [a b c d e f]` applies
   `(x,y) -> (ax+cy+e,bx+dy+f)`. Prefix a path or use with `repeat N dx dy` for N
   translated copies including the original. Repetition precedes fill/taper.
@@ -217,7 +235,8 @@ resizing or switching documents. Mirror and sheet previews omit it. Brush sizes
 stay in canvas pixels unless `scale_brush_size:true` (geometric mean of axis scales).
 Use `coordinate_space` alone to target the whole canvas. `scale` on a view scales
 the exported PNG, including whole-canvas views; the inline image is capped at
-1536 pixels on its longer side. `inline:false` on view returns file metadata only.
+1536 pixels on its longer side. `inline:false` returns file metadata for canvas and
+region exports. `diff` always returns an inline image.
 A `preview_error` does not undo painting. Request a fresh view, never replay the paint.
 
 ## Frame-by-frame animation
@@ -331,7 +350,7 @@ gets a blank key immediately after its last exposure. At most 120 entries.
 
 - Draw, batch, stroke, set_timeline, seek, create_track, copy_frame, make_unique,
   label_frames, set_curve, playback, keyframe, onion_skin and export_animation accept `dry_run:true` for static
-  validation and `command_count`, `path_count` and `step_count` without GUI execution.
+  validation and `command_count`, `path_count` and `step_count` without painting or saving paths.
   It cannot check live brush availability, layer state or the eventual canvas scale.
 - Use `async:true` to enqueue and return, or supply `request_id` alone to wait synchronously
   with a recoverable record. Choose a new ID (1–128 characters) per intended edit.
@@ -392,13 +411,14 @@ only on the outer call; neither a child `context` parameter nor an action named
 | `list` | Return the active document's `contexts` array. |
 | `get` | Inspect an existing context without creating it. |
 | `update` | Change `layer_id`, `coordinate_space` or `scale_brush_size` on an existing context. Omitted settings stay unchanged. |
-| `clone` | Copy state, including the selection, into an independent context. Supply the destination in `name`, e.g. `{"operation":"clone","context":"ink","name":"detail"}`. No layers or pixels are copied. |
-| `reset` | Reinitialize painting state while keeping the name. |
+| `clone` | Copy state, including the selection and saved paths, into an independent context. Supply the destination in `name`, e.g. `{"operation":"clone","context":"ink","name":"detail"}`. No layers or pixels are copied. |
+| `reset` | Clear saved paths and reinitialize painting state while keeping the name. |
 | `delete` | Release an existing context without deleting artwork. Cannot delete `default`. |
 
 `create`, `get`, `update`, `clone` and `reset` return a flat object with
 `context`, `layer_id`, `preset`, `size`, `color`, `opacity`, `flow`, `rotation`,
 `eraser`, `blending_mode`, `selection` (null or bounds), `coordinate_space` and `scale_brush_size`.
+When paths are saved, `paths` lists their names.
 The coordinate defaults apply on tools that support them. Use two positive
 numbers `[width,height]` and a boolean; explicit call options, including `false`,
 override stored defaults without changing them.
@@ -562,7 +582,16 @@ are `normal`, `multiply`, `screen`, `add`, and `overlay`. Layer opacity is 0..1;
 
 ## Previews, Batches and Limits
 
-`krita_view` returns `path`, `width`, `height`, and optional separate
+Compare any two sources with `krita_view`, e.g.
+`{"diff":[{"frame":10},{"frame":12}],"region":[0,0,240,160],"scale":0.5}`.
+Each input is `{}` (current composite), `{"layer_id":"…"}`, a frame (optionally
+with an animated paint layer for its held cel), or `{"reference":"/art/a.png"}`.
+Use equal dimensions or a common crop inside both sources. The result is an
+inline heatmap and the original RGBA `changed_pixels` count and `bounds`
+(absolute [x,y,w,h], null when identical). Scale affects only the PNG, capped
+at 1536 pixels per side. No file is written. Live sources require sRGB RGBA/U8.
+
+Canvas and region exports from `krita_view` return `path`, `width`, `height`, and optional separate
 `diff_path`/`reference_path`. Filename must be a PNG basename; a suffixless name
 gains `.png`. A grid is applied to the exported **copy**, never document pixels.
 Grid spacing is an integer 8..32768 pixels. Reference images must match canvas
@@ -623,7 +652,7 @@ changed. Pressure operations may need multiple steps. Save checkpoints.
 
 ## Versioning and Releases
 
-The root [`version`](version) file holds a stable SemVer base (`0.13.0`, without a `v` prefix).
+The root [`version`](version) file holds a stable SemVer base (`0.15.0`, without a `v` prefix).
 
 - **`main` (stable releases)**: Pushing to `main` publishes `v<VERSION>` as a
   non-prerelease using `andelf/nightly-release`, as in LavaFishing. Reusing a

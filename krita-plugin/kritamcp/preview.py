@@ -130,7 +130,7 @@ def _encode(image):
     return {"_png": b64encode(buffer.data()).decode("ascii"), "preview_size": [image.width(), image.height()]}
 
 
-def _read_image(path: Path, dimensions: tuple[int, int]) -> QImage:
+def _read_image(path: Path, dimensions: tuple[int, int] | None) -> QImage:
     if not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
         raise PreviewError(f"Image must be a readable file no larger than 128MiB: {path}")
     reader = QImageReader(str(path))
@@ -138,6 +138,8 @@ def _read_image(path: Path, dimensions: tuple[int, int]) -> QImage:
     if not reader.canRead() or not size.isValid():
         raise PreviewError(f"Invalid or unreadable image: {path}: {reader.errorString()}")
     validate_dimensions(size.width(), size.height())
+    if dimensions is None:
+        dimensions = size.width(), size.height()
     if (size.width(), size.height()) != dimensions:
         raise PreviewError(f"Image dimensions must be exactly {dimensions[0]}x{dimensions[1]}: {path}")
     image = reader.read()
@@ -162,19 +164,35 @@ def _preview_path(output_dir: str | Path, filename: str) -> Path:
     return Path(output_dir).expanduser().resolve() / (filename if name.suffix else filename + ".png")
 
 
-def _heatmap(image: QImage, reference: QImage) -> QImage:
+def _heatmap(image: QImage, reference: QImage, origin=(0, 0)):
     heatmap = QImage(image.width(), image.height(), QImage.Format_RGBA8888)
     if heatmap.isNull():
         raise PreviewError("Could not allocate difference heatmap")
+    heatmap.fill(Qt.black)
     source_bits, reference_bits, heatmap_bits = image.constBits(), reference.constBits(), heatmap.bits()
     source_bits.setsize(image.sizeInBytes())
     reference_bits.setsize(reference.sizeInBytes())
     heatmap_bits.setsize(heatmap.sizeInBytes())
     source, baseline, target = memoryview(source_bits), memoryview(reference_bits), memoryview(heatmap_bits)
-    for offset in range(0, image.sizeInBytes(), 4):
-        delta = max(abs(source[offset + channel] - baseline[offset + channel]) for channel in range(4))
-        target[offset:offset + 4] = bytes((max(48, delta) if delta else 0, 0, 0, 255))
-    return heatmap
+    width, height = image.width(), image.height()
+    left, top, right, bottom = width, height, -1, -1
+    changed = 0
+    for y in range(height):
+        start = y * width * 4
+        end = start + width * 4
+        if source[start:end] == baseline[start:end]:
+            continue
+        for offset in range(start, end, 4):
+            delta = max(abs(source[offset] - baseline[offset]), abs(source[offset+1] - baseline[offset+1]),
+                        abs(source[offset+2] - baseline[offset+2]), abs(source[offset+3] - baseline[offset+3]))
+            if delta:
+                target[offset] = max(48, delta)
+                changed += 1
+                x = (offset - start) // 4
+                left, right = min(left, x), max(right, x)
+                top, bottom = min(top, y), y
+    bounds = [origin[0] + left, origin[1] + top, right - left + 1, bottom - top + 1] if changed else None
+    return heatmap, changed, bounds
 
 
 def _grid(image: QImage, spacing: int) -> None:
@@ -300,7 +318,7 @@ def export_preview(doc: PreviewDocument, filename: str, *, output_dir: str | Pat
             doc.setBatchmode(batchmode)
         image = _read_image(raw_path, (width, height))
         if reference is not None:
-            if not _heatmap(image, reference).save(str(heatmap_path), "PNG"):
+            if not _heatmap(image, reference)[0].save(str(heatmap_path), "PNG"):
                 raise PreviewError("Could not save difference heatmap")
             result.update(reference_path=str(reference_path), diff_path=str(diff_path))
         if show_grid:

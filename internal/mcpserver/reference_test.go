@@ -105,6 +105,7 @@ func TestToolWireParameters(t *testing.T) {
 	plugin := newPlugin(t)
 	session := connectMemory(t, plugin)
 	for _, tc := range []struct{ tool, action, args, want string }{
+		{"view", "diff", `{"diff":[{"frame":3},{"layer_id":"ink"}],"region":[4,6,30,40],"scale":0.5}`, `{"diff":[{"frame":3},{"layer_id":"ink"}],"region":[4,6,30,40],"scale":0.5}`},
 		{"view", "get_canvas_region", `{"region":[4,6,30,40],"layer_id":"ink","scale":1.5}`, `{"x":4,"y":6,"width":30,"height":40,"filename":"region.png","layer_id":"ink","scale":1.5}`},
 		{"view", "get_color_at", `{"pixel":[3,7]}`, `{"x":3,"y":7}`},
 		{"view", "get_canvas", `{"scale":0.1}`, `{"scale":0.1,"filename":"canvas.png","show_grid":false,"grid_spacing":100}`},

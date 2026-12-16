@@ -28,7 +28,10 @@ var examples = map[string]string{
 	"new_canvas":           `{"width":640,"height":480}`,
 	"open_file":            `{"path":"/art/study.kra"}`,
 	"save":                 `{"path":"/art/study.kra"}`,
-	"draw":                 `{"code":"ink #243146 5; M10 80 Q40 15 70 80","blending_mode":"multiply"}`,
+	"draw":                 `{"code":"ink #243146 5; path @arc M10 50 Q25 10 40 50; use @arc; use @arc -1 0 0 1 120 0"}`,
+	"list_tabs":            `{}`,
+	"switch_tab":           `{"tab_id":"id-from-list_tabs"}`,
+	"diff":                 `{"diff":[{},{"frame":12}],"region":[0,0,128,128]}`,
 	"get_canvas":           `{"scale":0.5}`,
 	"get_canvas_region":    `{"region":[10,12,140,90],"scale":2}`,
 	"get_color_at":         `{"pixel":[32,40]}`,
@@ -66,6 +69,38 @@ var examples = map[string]string{
 	"job":                  `{"operation":"list"}`,
 }
 
+// Keep the tool list short. An action's help can explain syntax the schema cannot express.
+func actionDescription(tool, action string) string {
+	switch action {
+	case "draw":
+		return `Separate statements with ; or newline. Start with absolute M x y; append L x y, Q cx cy x y or C ax ay bx by x y. Extra pairs draw lines.
+Style lasts until changed in this call: ink #RRGGBB size [opacity], brush <preset name>, profile flat|hair|lash|ink|ribbon. Plain paths use the brush. fill closes a contour; taper fills a variable-width outline (needs size, defaults to hair). Both require opacity=flow=1, eraser off and no blending_mode.
+path p M... defines local geometry. path @p M... saves it across calls in the same document/context. Define @p in standalone draw, alone without paint/coordinate options or alongside painting. Only success saves definitions; redefining affects future uses, not existing pixels. Reuse with the current style and coordinates.
+[repeat N dx dy] [fill|taper] use @p [a b c d e f] maps (x,y) to (a*x+c*y+e,b*x+d*y+f). N includes the original. Example: use @arc -1 0 0 1 120 0 mirrors across x=60. A local name works the same way. Replace use and its arguments with M... for inline geometry.
+trial creates an editable layer on standalone draw without layer_id. frame with layer_id moves to an exact key. preview defaults to auto; use detail for a smaller image, false to skip, or {"region":[0,0,100,100],"scale":2,"overview":true}.`
+	case "batch":
+		return `Give each step an action and params ({} if empty). Use as on a layer-creating step; reference it later as $name in layer_id, parent_id or above_id. For views use get_canvas, get_canvas_region (x,y,width,height) or get_color_at (x,y).
+Set context, preview, result_mode, async, request_id and dry_run on the batch. No inline or trial in children. Define @paths in a separate draw; use them in a batch without new_canvas or open_file.
+Standalone only: batch, context, job, list_tabs, switch_tab, diff, playback, review_frames, export_animation and run_extension.`
+	case "context":
+		return `Omitted context or default uses the live GUI. Each named context in a document keeps its brush, color, active layer, selection, coordinate defaults and saved paths. Pixels, layers, files and undo history are shared. Clone with {"operation":"clone","context":"ink","name":"detail"} for an independent copy of the state, including @paths. Reset clears saved paths; delete releases a non-default context. Neither erases artwork. Closing the document discards its contexts.`
+	case "job":
+		return `Draw, stroke, batch and animation actions with async in their schema (e.g. create_track and export_animation) accept async:true to enqueue, or request_id alone to wait synchronously with a recoverable record. Reuse an ID only for the same request; a changed payload conflicts. dry_run validates without painting or saving paths.
+list accepts only an optional context filter. Give exactly one job_id or request_id for status, wait, result or cancel. Only wait accepts timeout_ms (0..20000, default 20000). Cancel stops between steps; completed work remains.`
+	case "diff":
+		return `Standalone. Pass exactly two sources in diff: {} for the current canvas, {"layer_id":"..."}, {"frame":12} for a composite, both frame and layer_id for a held animated paint cel, or {"reference":"/art/a.png"}. Use equal dimensions or a shared region [x,y,w,h] inside both. Live sources require standard sRGB RGBA/U8. No filename, inline, mirror or top-level layer_id.`
+	case "get_canvas":
+		return "Use {} for the canvas. For sheets use regions (rect, optional label and scale), a local reference, or mode:layers. mirror flips the preview only. inline:false returns file metadata. For a two-source heatmap see krita://help/diff."
+	case "get_canvas_region":
+		return "Crop region [x,y,w,h] in canvas pixels, optionally from layer_id. scale changes output size; mirror flips the image only. inline:false returns file metadata."
+	case "get_color_at":
+		return "Sample the composite at pixel [x,y]. Returns color only."
+	case "stroke":
+		return "Use points for one stroke or paths for several. Each has 2..4096 [x,y,pressure?] points; curve:bezier requires 3n+1. Brush settings and blending_mode are temporary. frame with layer_id moves to an exact animation key."
+	}
+	return descriptions[tool]
+}
+
 func resultGuide(tool, action string) string {
 	switch action {
 	case "get_timeline":
@@ -94,6 +129,10 @@ func resultGuide(tool, action string) string {
 		return "Native Krita onions. Omit settings to inspect. enabled is per animated paint layer, requires layer_id. Global master, before/after (nearest first, 0..10 opacity percentages, [] disables side), tint (0..100), past_color and future_color (#RRGGBB) persist across documents. Use review_frames mode onion for a non-mutating proof."
 	case "export_animation":
 		return "Export a new local .gif or .mp4, or PNG sequence to a new folder. Defaults to the full clip; optional inclusive start/end. Uses document FPS and a clone, ignores preview speed; silent video, GIF up to 50 fps. Standard sRGB RGBA/U8. Up to 600 frames and 256M total pixels. Use async with request_id for long jobs. No screen capture."
+	case "diff":
+		return "Inline PNG only. Black means identical, red marks RGBA differences (including hidden RGB). changed_pixels and absolute bounds [x,y,w,h] use original pixels; bounds is null if identical. scale changes only the PNG, capped at 1536 pixels per side. The live playhead stays put."
+	case "list_tabs", "switch_tab":
+		return "Standalone. list_tabs returns views with tab_id, name, path, dimensions and active. Use a live tab_id to switch GUI focus. Closed IDs expire."
 	case "review_frames":
 		return "Standalone inline PNG. Sheet of composited frames or raw paint layer cels (layer_id). mode=onion needs a layer_id and three increasing frames: earlier cyan, later red, middle in original colors. Use region for a common crop. Does not move the live playhead."
 	case "list_resources", "list_brushes":
@@ -103,7 +142,7 @@ func resultGuide(tool, action string) string {
 	case "preview_brush":
 		return "Returns a PNG path, dimensions and native settings or ordered presets on a two-column sheet. Use full names from list_brushes if missing or ambiguous. Requires a canvas."
 	case "draw", "stroke", "batch":
-		return "Summary reports completed steps for batches; full includes per-step results. Async returns job_id; wait/result retrieve output. Errors can leave a completed prefix. Never repeat paint for preview_error; inspect with view."
+		return "Summary reports completed batch steps; full includes per-step results. Draw returns saved_paths for new definitions and trial_layer_id for a trial. async:true returns job_id; dry_run validates without painting. Failures may leave completed work. For preview_error inspect with krita_view; never replay the paint."
 	}
 	return map[string]string{
 		"layer":     "List returns active and layers; use returned UUIDs. Refresh after merge/delete.",
@@ -111,8 +150,8 @@ func resultGuide(tool, action string) string {
 		"view":      "PNG path and dimensions or RGBA color. Reuse mapping when present. Reduce region or scale if oversized.",
 		"brush":     "Settings are native values. Query get_current_brush after a preset change.",
 		"selection": "Selection changes affect later painting. Deselect to remove clipping.",
-		"job":       "List returns jobs; other operations report state and completed_count. Inspect the canvas if expired.",
-		"context":   "List returns contexts. Reset stale layer references or select an existing layer.",
+		"job":       "Check state and completed_count. wait and result include output and previews once finished. If a record expires, inspect the document before resubmitting.",
+		"context":   "list returns contexts. get includes paths when present (up to 64 names and 4096 control points per context). Reset stale layer references or select an existing layer.",
 		"paint":     "Summary reports ok and any new layer ID. Check partial failures before retrying.",
 	}[tool]
 }
@@ -146,7 +185,7 @@ func actionHelp(tool, action string, schema *kritaclient.Schema) ([]byte, error)
 		for _, field := range []string{"x", "y", "width", "height"} {
 			delete(input.Properties, field)
 		}
-		if action != "get_canvas" {
+		if action == "get_canvas_region" || action == "get_color_at" {
 			key := "region"
 			if action == "get_color_at" {
 				key = "pixel"
@@ -162,5 +201,5 @@ func actionHelp(tool, action string, schema *kritaclient.Schema) ([]byte, error)
 		input.Properties["action"] = &kritaclient.Schema{Type: "string", Enum: []string{action}}
 		input.Required = append([]string{"action"}, schema.Required...)
 	}
-	return json.Marshal(map[string]any{"tool": "krita_" + tool, "description": descriptions[tool], "inputSchema": input, "example": args, "result": resultGuide(tool, action)})
+	return json.Marshal(map[string]any{"tool": "krita_" + tool, "description": actionDescription(tool, action), "inputSchema": input, "example": args, "result": resultGuide(tool, action)})
 }

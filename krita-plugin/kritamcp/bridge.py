@@ -19,7 +19,7 @@ from uuid import uuid4
 
 Json: TypeAlias = str | int | float | bool | None | list["Json"] | dict[str, "Json"]
 Result: TypeAlias = dict[str, Json]
-VERSION: Final = "0.14.0"
+VERSION: Final = "0.15.0"
 _PLUGIN_DIR: Final = str(Path(__file__).absolute().parent)
 MAX_PENDING: Final = 32
 MAX_FINISHED: Final = 128

@@ -37,6 +37,30 @@ def _reference_path(value):
     return path
 
 
+def validate_diff(params):
+    from .animation import frame_number
+    inputs = params['diff']
+    if not isinstance(inputs, list) or len(inputs) != 2:
+        raise PreviewError('diff requires exactly two image sources')
+    for item in inputs:
+        if not isinstance(item, dict):
+            raise PreviewError('Expected an image source object')
+        if set(item) == {'reference'}:
+            _reference_path(item['reference'])
+            continue
+        if set(item) - {'layer_id', 'frame'}:
+            raise PreviewError('Use a local reference or optional layer_id and frame')
+        if 'frame' in item:
+            frame_number(item['frame'])
+        if 'layer_id' in item:
+            from .compiler import text
+            text(item['layer_id'], 'layer_id')
+    _validate_scale(params['scale'])
+    if params['region'] is not None:
+        _validate_regions([{'rect': params['region']}])
+        validate_dimensions(*params['region'][2:])
+
+
 def _layout(count, columns, width, height, labels):
     columns = min(columns, count)
     rows = (count + columns - 1) // columns
@@ -163,6 +187,67 @@ def _sheet(layout, tiles, mirror):
 def _srgb(source):
     return (source.colorModel() == "RGBA" and source.colorDepth() == "U8"
             and source.colorProfile() == "sRGB-elle-V2-srgbtrc.icc")
+
+
+def compare(executor, params, checkpoint):
+    """Compare native pixels before scaling; only seek on a detached document."""
+    from contextlib import nullcontext
+    from . import animation
+    inputs = params['diff']
+    crop = params['region']
+    doc = executor.document(wait=False) if any('reference' not in item for item in inputs) else None
+    frames = any('frame' in item and 'layer_id' not in item for item in inputs)
+    if frames:
+        from .playback import clean_projection
+
+    def source(item):
+        checkpoint()
+        if 'reference' in item:
+            image = preview._read_image(_reference_path(item['reference']), None)
+            if not crop:
+                return image
+            if crop[0] + crop[2] > image.width() or crop[1] + crop[3] > image.height():
+                raise PreviewError('Region outside reference')
+            return image.copy(*crop)
+        x, y, w, h = crop or (0, 0, doc.width(), doc.height())
+        validate_dimensions(w, h)
+        if x + w > doc.width() or y + h > doc.height():
+            raise PreviewError('Region outside canvas')
+        rect = QRect(x, y, w, h)
+        frame = item.get('frame')
+        if frame is not None and not doc.fullClipRangeStartTime() <= frame <= doc.fullClipRangeEndTime():
+            raise PreviewError('Frame outside clip')
+        node = executor.layer(doc, item['layer_id']) if 'layer_id' in item else None
+        if not _srgb(node or doc):
+            raise PreviewError('Comparison requires standard sRGB RGBA/U8')
+        if node is not None:
+            if frame is None:
+                return _projection(node, rect)
+            if node.type() != 'paintlayer' or not node.animated():
+                raise PreviewError('A layer frame requires an animated paint layer')
+            cel = animation._cel(node, animation._source(node, frame), rect)
+            return cel.convertToFormat(QImage.Format_RGBA8888)
+        if frames:
+            animation._seek(projection, doc.currentTime() if frame is None else frame)
+        return _projection(projection.rootNode(), rect)
+
+    with clean_projection(executor) if frames else nullcontext():
+        projection = doc.clone() if frames else doc
+        if frames and not projection:
+            raise PreviewError('Cannot clone document for comparison')
+        first, second = map(source, inputs)
+    if first.size() != second.size():
+        raise PreviewError('Image dimensions differ; specify a common region')
+    checkpoint()
+    w, h = first.width(), first.height()
+    area = crop or [0, 0, w, h]
+    heatmap, count, bounds = preview._heatmap(first, second, area[:2])
+    factor = min(params['scale'], 1536 / max(w, h))
+    if factor != 1:
+        heatmap = heatmap.scaled(max(1, round(w * factor)), max(1, round(h * factor)),
+                                 Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    return {'status': 'ok', 'changed_pixels': count, 'bounds': bounds, 'region': area,
+            **preview._encode(heatmap)}
 
 
 def _projection(node, rect):

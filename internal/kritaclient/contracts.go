@@ -70,6 +70,10 @@ func makeContracts() map[string]*Schema {
 	tintColor := matching(`^#[0-9a-fA-F]{6}$`)
 	channel := enumeration("opacity", "x", "y", "scale_x", "scale_y", "rotation", "shear_x", "shear_y", "rotation_x", "rotation_y")
 	canvasRegion := object(map[string]*Schema{"rect": region, "scale": zoom, "label": text}, "rect")
+	imageSource := &Schema{AnyOf: []*Schema{
+		object(map[string]*Schema{"frame": frame, "layer_id": nonempty}),
+		object(map[string]*Schema{"reference": nonempty}, "reference"),
+	}}
 	requestID := nonblank(128)
 	schemas := map[string]*Schema{
 		"get_timeline": object(map[string]*Schema{
@@ -156,6 +160,11 @@ func makeContracts() map[string]*Schema {
 			"fill": defaulted(flag, "true"), "stroke": defaulted(flag, "false"),
 			"x2": nullable(integer), "y2": nullable(integer), "line_width": defaulted(positive, "2.0"),
 		}, "shape", "x", "y"),
+		"list_tabs":  object(nil),
+		"switch_tab": object(map[string]*Schema{"tab_id": nonempty}, "tab_id"),
+		"diff": object(map[string]*Schema{
+			"diff": {Type: "array", Items: imageSource, MinItems: 2, MaxItems: 2}, "region": region, "scale": zoom,
+		}, "diff"),
 		"get_canvas_region": object(map[string]*Schema{
 			"scale": zoom, "mirror": flag,
 			"x":        {Type: "integer", Minimum: pointer(0.0), Maximum: pointer(1e9)},
@@ -278,7 +287,7 @@ func makeContracts() map[string]*Schema {
 var groups = map[string][]string{
 	"animation": {"get_timeline", "set_timeline", "create_track", "copy_frame", "label_frames", "set_curve", "get_curve", "make_unique", "seek", "review_frames", "playback", "keyframe", "onion_skin", "export_animation"},
 	"catalog":   {"list_resources", "run_extension"},
-	"document":  {"new_canvas", "open_file", "save", "undo", "redo"},
+	"document":  {"list_tabs", "switch_tab", "new_canvas", "open_file", "save", "undo", "redo"},
 	"layer":     {"list_layers", "set_layer_properties", "create_layer", "create_group", "set_active_layer", "move_layer", "duplicate_layer", "transform_layer", "merge_down", "ungroup", "delete_layer"},
 	"selection": {"select_rect", "select_ellipse", "select_polygon", "select_by_alpha", "modify_selection", "fill_selection", "deselect"},
 	"brush":     {"preview_brush", "set_color", "set_brush", "get_current_brush", "list_brushes"},
@@ -296,7 +305,7 @@ func ToolForAction(action string) string {
 		}
 	}
 	switch action {
-	case "get_canvas", "get_canvas_region", "get_color_at":
+	case "get_canvas", "get_canvas_region", "get_color_at", "diff":
 		return "view"
 	}
 	return action
@@ -317,6 +326,7 @@ func InputSchema(tool string) *Schema {
 		return object(fields, "code")
 	case "view":
 		fields := maps.Clone(actionSchemas["get_canvas"].Properties)
+		fields["diff"] = actionSchemas["diff"].Properties["diff"]
 		fields["show_grid"] = flag
 		grid := *fields["grid_spacing"]
 		grid.Default = nil

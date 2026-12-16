@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 import os
 from types import MappingProxyType
+from uuid import uuid4
 from typing import TYPE_CHECKING, Callable, Final, assert_never
 
 from PyQt5.QtCore import QPoint, QRectF
@@ -16,7 +17,7 @@ from krita import InfoObject, ManagedColor, Selection
 
 from .bridge import CommandError, Json, Result
 from .brush_state import BrushState, apply_brush, temporary_brush
-from .compiler import (MAPPABLE, PAINT, Action, Command, check_draw_budget, color,
+from .compiler import (MAPPABLE, PAINT, Action, Command, PathLookup, check_draw_budget, color,
                        prepare, prepare_one, viewport)
 from .rendering import MAX_PIXELS, apply_selection_bgra, build_path, polygon_patch
 
@@ -44,6 +45,8 @@ class BatchExecution:
 
     def __init__(self, executor: CommandExecutor, command: Command):
         self.executor = executor
+        if command.path_scope is not None and executor.contexts.paths(command.context) is not command.path_scope:
+            raise CommandError("Document or saved paths changed since submission; submit a fresh draw")
         self.children = command.children
         self.ink_bounds = None
         if "trial" in command.params:
@@ -128,6 +131,8 @@ class BatchExecution:
                 result["aliases"] = self.aliases
             if document and self.command.context != "default":
                 result["active_layer_id"] = self.executor.contexts.active_id(self.command.context)
+            if "saved_paths" in self.command.params:
+                self.executor.contexts.save_paths(self.command, result)
             return self.executor.with_preview(self.command, result, self.ink_bounds)
         return None
 
@@ -141,6 +146,7 @@ class CommandExecutor:
         self.batch_context: BatchExecution | None = None
         from .contexts import ContextManager
         self.contexts = ContextManager(self)
+        self._tabs = {}
 
     def resolve_geometry(self, command, context):
         space, sizes = command.space, command.sizes
@@ -158,8 +164,10 @@ class CommandExecutor:
         return replace(mapped, preview=preview, context=context, alias=command.alias,
                        result_mode=command.result_mode)
 
-    def begin(self, command: Command, checkpoint: Callable[[], None]) -> Result | BatchExecution:
+    def begin(self, command: Command | PathLookup, checkpoint: Callable[[], None]) -> Result | BatchExecution:
         try:
+            if isinstance(command, PathLookup):
+                return {"paths": self.contexts.paths(command.context)}
             return BatchExecution(self, command) if command.is_batch else self.execute(command, checkpoint)
         except (CommandError, ValueError, RuntimeError) as error:
             return {"error": str(error), "execution_started": False, "retry_safe": True}
@@ -167,7 +175,7 @@ class CommandExecutor:
     def execute(self, command: Command | Json, checkpoint: Callable[[], None] = lambda: None) -> Result:
         execution_started = False
         try:
-            prepared = command if isinstance(command, Command) else prepare(command)
+            prepared = command if isinstance(command, Command) else prepare(command, path_lookup=self.contexts.paths)
             if prepared.action is Action.BATCH:
                 batch = BatchExecution(self, prepared)
                 while True:
@@ -175,6 +183,14 @@ class CommandExecutor:
                     if result is not None:
                         return result
             checkpoint()
+            if prepared.action is Action.DRAW:
+                return self.contexts.save_paths(prepared, {"status": "ok"})
+            if prepared.action in (Action.LIST_TABS, Action.SWITCH_TAB):
+                execution_started = prepared.action is Action.SWITCH_TAB
+                return self.tabs(prepared.params.get("tab_id"))
+            if prepared.action is Action.DIFF:
+                from .proof import compare
+                return compare(self, prepared.params, checkpoint)
             if prepared.action is Action.CONTEXT:
                 self.document()
                 return self.contexts.manage(prepared.params)
@@ -298,6 +314,37 @@ class CommandExecutor:
         except (CommandError, OSError, RuntimeError, ValueError, TypeError) as error:
             # The paint already succeeded: callers must not replay it for a failed preview.
             return {**result, "preview_error": str(error), "retry_safe": False}
+
+    def tabs(self, tab_id):
+        active = self.app.activeWindow()
+        current = active.activeView() if active else None
+        tabs, views = [], {}
+        for window in self.app.windows():
+            for view in window.views():
+                doc = view.document()
+                if doc is None:
+                    continue
+                # Wrappers can change between calls. View equality compares native instances.
+                key = next((key for key, old in self._tabs.items() if old == view), None) or uuid4().hex
+                views[key] = view
+                tabs.append({"tab_id": key, "name": doc.name(), "path": doc.fileName(),
+                             "width": doc.width(), "height": doc.height(), "active": current is not None and view == current})
+        self._tabs = views
+        if tab_id is None:
+            return {"status": "ok", "tabs": tabs}
+        if tab_id not in views:
+            raise CommandError("Unknown or closed tab; list_tabs to refresh")
+        view = views[tab_id]
+        if view != current:
+            window = view.window()
+            if window != active:
+                window.activate()
+            window.showView(view)
+            view.setVisible()
+        active = self.app.activeWindow()
+        if not active or active.activeView() != view or self.app.activeDocument() != view.document():
+            raise CommandError("Krita did not activate the requested tab; check list_tabs")
+        return {"status": "ok", "tab_id": tab_id}
 
     def single_view(self, document: Document | None) -> None:
         if document is not None and sum(view.document() == document
@@ -714,7 +761,7 @@ class CommandExecutor:
     def dispatch(self, command: Command, checkpoint: Callable[[], None]) -> Result:
         params = command.params
         match command.action:
-            case Action.BATCH | Action.DRAW:
+            case Action.BATCH | Action.DRAW | Action.LIST_TABS | Action.SWITCH_TAB | Action.DIFF:
                 raise CommandError("Drawing and batch execution require a prepared cursor")
             case Action.PLAYBACK | Action.KEYFRAME | Action.ONION_SKIN:
                 from .playback import execute

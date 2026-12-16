@@ -37,7 +37,7 @@ def summarize(command, result):
     if command.action is Action.LIST_LAYERS:
         return compact_layers(result)
     reply = {"ok": not failed}
-    for key in ("_png", "preview_size", "_overview_png", "overview_size", "mapping", "trial_layer_id",
+    for key in ("_png", "preview_size", "_overview_png", "overview_size", "mapping", "trial_layer_id", "saved_paths",
                 "preview_error", "retry_safe", "outcome_uncertain", "execution_started"):
         if key in result:
             reply[key] = result[key]

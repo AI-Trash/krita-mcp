@@ -1,6 +1,7 @@
 """Compile compact, absolute drawing statements into ordinary paint commands."""
 from __future__ import annotations
 
+from collections import ChainMap
 from itertools import accumulate, pairwise
 import re
 
@@ -160,7 +161,7 @@ def _paint(words: list[str], paths: dict[str, _Path], style: dict) -> tuple[str,
     return "fill_polygon", dict(params, smooth=False), points
 
 
-def compile_drawing(code: str, defaults: dict) -> list[dict]:
+def compile_drawing(code: str, defaults: dict, variables=None) -> list[dict]:
     """Expand a bounded drawing into raw children for normal mapping and validation."""
     if not isinstance(code, str) or len(code) > 131072 or not code.strip():
         raise ValueError("drawing code must be nonblank text up to 131072 characters")
@@ -169,6 +170,7 @@ def compile_drawing(code: str, defaults: dict) -> list[dict]:
     style = defaults.copy()
     _validate(style)
     paths: dict[str, _Path] = {}
+    available = ChainMap(paths, variables) if variables is not None else paths
     children = []
     remaining = _MAX_POINTS
     for line_no, line in enumerate(code.splitlines(), 1):
@@ -180,8 +182,10 @@ def compile_drawing(code: str, defaults: dict) -> list[dict]:
                 if not words:
                     raise ValueError("expected a drawing statement")
                 if words[0] == "path":
-                    if len(words) < 3 or not re.fullmatch(r"[a-zA-Z_]\w{0,63}", words[1]) or words[1] in paths:
+                    if len(words) < 3 or not re.fullmatch(r"@?[a-zA-Z_]\w{0,63}", words[1]) or words[1] in paths:
                         raise ValueError("expected path <new name> M ...")
+                    if words[1].startswith("@") and variables is None:
+                        raise ValueError("saved paths require a document context")
                     paths[words[1]] = _path(words[2:])
                     continue
                 if words[0] in ("ink", "brush", "profile"):
@@ -205,7 +209,7 @@ def compile_drawing(code: str, defaults: dict) -> list[dict]:
                     words = words[4:]
                 if len(children) + count > _MAX_PATHS:
                     raise ValueError("drawing exceeds 1024 paths")
-                action, params, points = _paint(words, paths, style)
+                action, params, points = _paint(words, available, style)
                 remaining -= count * len(points)
                 if remaining < 0:
                     raise ValueError("drawing exceeds 65536 expanded points")
@@ -214,6 +218,11 @@ def compile_drawing(code: str, defaults: dict) -> list[dict]:
                     children.append({"action": action, "params": dict(params, points=shifted)})
             except ValueError as error:
                 raise ValueError(f"drawing line {line_no}: {error}") from None
-    if not children:
+    saved = {name: value for name, value in paths.items() if name.startswith("@")}
+    if saved:
+        variables.update((name, (curve, tuple(points))) for name, (curve, points) in saved.items())
+        if len(variables) > 64 or sum(len(points) for _, points in variables.values()) > 4096:
+            raise ValueError("Saved paths exceed 64 names or 4096 controls in this context")
+    elif not children:
         raise ValueError("drawing needs at least one paint statement")
     return children

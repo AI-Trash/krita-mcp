@@ -42,6 +42,10 @@ func ParseTool(tool string, raw json.RawMessage) (Command, error) {
 				return Command{}, invalid(key, "use region [x,y,w,h] or pixel [x,y]")
 			}
 		}
+		if fields["diff"] != nil {
+			action = "diff"
+			break
+		}
 		if fields["region"] != nil || fields["pixel"] != nil {
 			key, keys := "region", []string{"x", "y", "width", "height"}
 			action = "get_canvas_region"
@@ -307,7 +311,8 @@ func parseAction(action string, fields Object) (Command, error) {
 		}
 		aliases := make(map[string]bool)
 		for index, entry := range entries {
-			if _, known := actionSchemas[entry.Action]; !known || entry.Action == "batch" || entry.Action == "context" || entry.Action == "job" || entry.Action == "run_extension" || entry.Action == "review_frames" || entry.Action == "export_animation" || entry.Action == "playback" {
+			if _, known := actionSchemas[entry.Action]; !known || entry.Action == "batch" || entry.Action == "context" || entry.Action == "job" || entry.Action == "run_extension" || entry.Action == "review_frames" || entry.Action == "export_animation" || entry.Action == "playback" ||
+				entry.Action == "list_tabs" || entry.Action == "switch_tab" || entry.Action == "diff" {
 				return Command{}, invalid("commands", fmt.Sprintf("Invalid batch action at index %d: %s", index, entry.Action))
 			}
 			values, err := decodeFields(entry.Params)

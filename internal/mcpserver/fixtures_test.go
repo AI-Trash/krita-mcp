@@ -52,6 +52,9 @@ var toolCases = map[string]struct {
 	"stroke":               {"paint", json.RawMessage(`{"action":"stroke","points":[[1.25,2.5,0.25],[20,20]],"curve":"linear","async":false,"request_id":"s1","dry_run":true}`)},
 	"fill":                 {"paint", json.RawMessage(`{"action":"fill","x":20,"y":30}`)},
 	"draw_shape":           {"paint", json.RawMessage(`{"action":"draw_shape","shape":"rectangle","x":20,"y":30,"line_width":2}`)},
+	"list_tabs":            {"document", json.RawMessage(`{"action":"list_tabs"}`)},
+	"switch_tab":           {"document", json.RawMessage(`{"action":"switch_tab","tab_id":"view-1"}`)},
+	"diff":                 {"view", json.RawMessage(`{"diff":[{},{"frame":12}]}`)},
 	"get_canvas":           {"view", json.RawMessage(`{"scale":0.5,"show_grid":true,"mirror":false,"diff_with_reference":"/tmp/reference.png"}`)},
 	"undo":                 {"document", json.RawMessage(`{"action":"undo"}`)},
 	"redo":                 {"document", json.RawMessage(`{"action":"redo"}`)},
@@ -82,7 +85,7 @@ var toolCases = map[string]struct {
 	"job":                  {"job", json.RawMessage(`{"operation":"list"}`)},
 }
 
-const defaultReply = `{"status":"ok","plugin":"kritamcp","version":"0.14.0","brushes":["Basic"],"color":"#123456","r":18,"g":52,"b":86,"name":"Art","width":800,"height":600,"path":"/tmp/canvas.png","diff_path":"/tmp/canvas_diff.png"}`
+const defaultReply = `{"status":"ok","plugin":"kritamcp","version":"0.15.0","brushes":["Basic"],"color":"#123456","r":18,"g":52,"b":86,"name":"Art","width":800,"height":600,"path":"/tmp/canvas.png","diff_path":"/tmp/canvas_diff.png"}`
 
 type receivedRequest struct {
 	Method, Path string

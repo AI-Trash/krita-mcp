@@ -1,12 +1,13 @@
 """Document-local painting environments, used only on Krita's GUI thread.
 
 The default entry holds the initial brush and coordinate defaults. Its actual
-painting state is always the live GUI. No document, view or node is cached.
+painting state is always the live GUI. Document equality distinguishes two open copies with the same root UUID.
 """
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from PyQt5.QtGui import QColor
@@ -36,11 +37,6 @@ def _name(value):
     if not isinstance(value, str) or not value.strip() or len(value) > 64 or "\0" in value:
         raise CommandError("Expected a nonblank context name of 1..64 characters")
     return value
-
-
-def _root_id(document):
-    from .commands import _node_id
-    return _node_id(document.rootNode())
 
 
 def _active(document):
@@ -76,12 +72,15 @@ class _State:
     selection: Selection | None = None
     space: tuple | None = None
     sizes: bool = False
+    empty_paths: MappingProxyType = field(default_factory=lambda: MappingProxyType({}))
+    paths: MappingProxyType = field(default_factory=lambda: MappingProxyType({}))
 
     def result(self, name) -> Result:
         mask = self.selection
         brush = self.brush
         color = brush.color.colorForCanvas(None)
         return {"status": "ok", "context": name, "layer_id": self.layer_id,
+                **({"paths": sorted(self.paths)} if self.paths else {}),
                 **brush.describe(),
                 "color": color.name(QColor.HexArgb if color.alpha() != 255 else QColor.HexRgb),
                 "selection": None if mask is None else [mask.x(), mask.y(), mask.width(), mask.height()],
@@ -92,21 +91,22 @@ class _State:
 class ContextManager:
     def __init__(self, executor):
         self.executor = executor
-        self._documents: dict[str, dict[str, _State]] = {}
+        self._documents = []
 
     def prune(self):
-        live = {_root_id(document) for document in self.executor.app.documents()}
-        for key in self._documents.keys() - live:
-            del self._documents[key]
+        live = self.executor.app.documents()
+        self._documents = [(doc, states) for doc, states in self._documents if doc in live]
 
     def _states(self, document):
-        key = _root_id(document)
-        if key not in self._documents:
-            view = _active_view(self.executor.app)
-            if view is None:
-                raise CommandError("No active view")
-            self._documents[key] = {_DEFAULT: _State(BrushState.capture(view))}
-        return self._documents[key]
+        for doc, states in self._documents:
+            if doc == document:
+                return states
+        view = _active_view(self.executor.app)
+        if view is None:
+            raise CommandError("No active view")
+        states = {_DEFAULT: _State(BrushState.capture(view))}
+        self._documents.append((document, states))
+        return states
 
     @staticmethod
     def _reserve(states, name):
@@ -117,7 +117,7 @@ class ContextManager:
 
     @staticmethod
     def _fresh(states, document):
-        return _State(states[_DEFAULT].brush, _active(document))
+        return _State(states[_DEFAULT].brush, _active(document), paths=states[_DEFAULT].empty_paths)
 
     def _ensure(self, document, name):
         states = self._states(document)
@@ -134,18 +134,36 @@ class ContextManager:
             document = app.activeDocument()
             if document is None or not hasattr(document, "rootNode"):
                 return None, False
-            states = self._documents.get(_root_id(document))
-            if states is None:
-                view = _active_view(app)
-                if not all(hasattr(view, attr) for attr in (
-                        "currentBrushPreset", "foregroundColor", "brushSize", "paintingOpacity",
-                        "paintingFlow", "brushRotation", "eraserMode")):
-                    return None, False
-                states = self._states(document)
+            view = _active_view(app)
+            if not all(hasattr(view, attr) for attr in (
+                    "currentBrushPreset", "foregroundColor", "brushSize", "paintingOpacity",
+                    "paintingFlow", "brushRotation", "eraserMode")):
+                return None, False
+            states = self._states(document)
         else:
             states = self._ensure(self.executor.document(), name)
         state = states[name]
         return state.space, state.sizes
+
+    def paths(self, name):
+        states = self._states(self.executor.document(wait=False))
+        if name not in states:
+            self._reserve(states, name)
+            return states[_DEFAULT].empty_paths
+        return states[name].paths
+
+    def save_paths(self, command, result):
+        updates = command.params.get("saved_paths")
+        if not updates:
+            return result
+        if self.paths(command.context) is not command.path_scope:
+            raise CommandError("Path context changed; definitions were not saved")
+        states = self._ensure(self.executor.document(wait=False), command.context)
+        state = states[command.context]
+        paths = MappingProxyType({**state.paths, **updates})
+        states[command.context] = replace(state, paths=paths)
+        result["saved_paths"] = list(updates)
+        return result
 
     def active_id(self, name):
         document = self.executor.app.activeDocument()
@@ -196,7 +214,7 @@ class ContextManager:
             self._reserve(states, dest)
             if name == _DEFAULT:
                 state = self._live(document, state)
-            state = replace(state, selection=_copy_mask(state.selection))
+            state = replace(state, selection=_copy_mask(state.selection), paths=MappingProxyType(dict(state.paths)))
             name = dest
         elif op == "reset":
             state = self._fresh(states, document)

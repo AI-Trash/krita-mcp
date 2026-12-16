@@ -7,7 +7,7 @@ from PyQt5.QtWidgets import QApplication
 
 from .bridge import BridgeServer, CommandQueue
 from .commands import CommandExecutor
-from .compiler import Action, prepare
+from .compiler import Action, PathLookup, prepare
 from .contract_gen import JOB_ACTIONS
 
 SERVER_PORT = int(os.environ.get("KRITA_MCP_PORT", "5678"))
@@ -55,12 +55,20 @@ class KritaMCPExtension(Extension):
         notifier.setActive(True)
         notifier.imageClosed.connect(self.executor.contexts.prune, Qt.QueuedConnection)
 
+    def _paths(self, context):
+        # The HTTP compiler needs a stable snapshot, never a live GUI object.
+        result = self.queue.submit(PathLookup(context)).wait()
+        if "error" in result:
+            from .bridge import CommandError
+            raise CommandError(result["error"])
+        return result["paths"]
+
     def createActions(self, window):
         if self.closed:
             return
         if self.server_thread is None:
             os.makedirs(CANVAS_OUTPUT_DIR, exist_ok=True)
-            server = BridgeServer(SERVER_PORT, self.queue, prepare,
+            server = BridgeServer(SERVER_PORT, self.queue, lambda raw: prepare(raw, path_lookup=self._paths),
                                    {"canvas_dir": CANVAS_OUTPUT_DIR, "commands": [action.value for action in Action] + ["job"]},
                                    job_actions=JOB_ACTIONS)
             self.server_thread = ServerThread(server)

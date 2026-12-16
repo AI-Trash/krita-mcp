@@ -651,6 +651,86 @@ class CommandTests(unittest.TestCase):
                 self.assertFalse(result["execution_started"])
                 self.assertEqual(self.document.nodes, [])
 
+    def test_saved_path_reuses_geometry_but_not_ink_or_local_names(self):
+        saved = self.run_command('draw', code='path @arc M1 1 Q3 4 5 6')
+        self.assertEqual(saved['saved_paths'], ['@arc'])
+        self.assertEqual(self.node.calls, [])
+        self.run_command('draw', code='ink #ff0000 5; use @arc', preview=False)
+        self.run_command('draw', code='path arc M0 1 12 34; ink #0000ff 2; use @arc -2 0 0 2 30 3', preview=False)
+        first, second = self.node.calls
+        self.assertEqual((first[1].currentPosition().x(), first[1].currentPosition().y()), (5, 6))
+        self.assertEqual((second[1].currentPosition().x(), second[1].currentPosition().y()), (20, 15))
+        self.assertEqual((first[5], first[7]), (5, (255, 0, 0, 255)))
+        self.assertEqual((second[5], second[7]), (2, (0, 0, 255, 255)))
+        self.assertIn('error', self.run_command('draw', code='use arc'))
+        self.assertEqual(self.run_command('context', operation='get')['paths'], ['@arc'])
+
+    def test_path_definitions_publish_only_on_success_and_snapshot_before_queueing(self):
+        raw = {'action': 'draw', 'params': {'code': 'path @a M0 0 L2 3; use @a', 'preview': False}}
+        prepared = compiler.prepare(raw, path_lookup=self.executor.contexts.paths)
+        self.assertEqual(prepared.plan(raw)['path_count'], 1)
+        self.assertIn('error', self.run_command('draw', code='use @a'))
+        self.assertEqual(self.executor.execute(prepared)['saved_paths'], ['@a'])
+        self.node.fail_paint = True
+        self.assertIn('error', self.run_command('draw', code='path @a M0 0 L10 10; use @a', preview=False))
+        self.node.fail_paint = False
+        self.run_command('draw', code='use @a', preview=False)
+        self.assertEqual(self.node.calls[-1][1].currentPosition().x(), 2)
+        self.assertIn('error', self.executor.execute(prepared))
+        self.assertEqual(len(self.node.calls), 3)
+        self.assertIn('error', self.run_command('draw', code='use @a', context='other'))
+        self.assertNotIn('other', [item['context'] for item in self.run_command('context', operation='list')['contexts']])
+        self.run_command('context', operation='clone', name='copy')
+        self.run_command('context', operation='reset')
+        self.assertIn('error', self.run_command('draw', code='use @a'))
+        batch = self.run_command('batch', context='copy', commands=[{'action': 'draw', 'params': {'code': 'use @a'}}])
+        self.assertEqual(batch['completed_count'], 1)
+        self.run_command('context', context='copy', operation='delete')
+        self.assertIn('error', self.run_command('draw', code='use @a', context='copy'))
+
+    def test_tab_identity_and_paths_follow_documents_not_names_or_root_uuids(self):
+        other = ViewDouble()
+        other.document_ref = DocumentDouble(self.app)
+        views = [self.app.view, other]
+        def focus(view):
+            self.app.view, self.app.document = view, view.document()
+        window = SimpleNamespace(activeView=lambda: self.app.view, views=lambda: views, showView=focus)
+        self.app.activeWindow = lambda: window
+        for view in views:
+            view.window = lambda: window
+            view.setVisible = lambda: None
+        self.run_command('draw', code='path @a M0 0 L1 2')
+        a, b = self.run_command('list_tabs')['tabs']
+        self.assertNotEqual(a['tab_id'], b['tab_id'])
+        self.assertTrue(a['active'])
+        self.assertEqual(self.run_command('switch_tab', tab_id=b['tab_id'])['status'], 'ok')
+        self.assertIs(self.app.document, other.document())
+        self.assertIn('error', self.run_command('draw', code='use @a'))
+        self.run_command('draw', code='path @a M0 0 L4 5')
+        self.run_command('switch_tab', tab_id=a['tab_id'])
+        self.run_command('draw', code='use @a', preview=False)
+        self.assertEqual(self.node.calls[0][1].currentPosition().x(), 1)
+        views.remove(other)
+        self.assertIn('error', self.run_command('switch_tab', tab_id=b['tab_id']))
+        self.assertIs(self.app.document, self.document)
+        self.app.document = self.app.view = None
+        views.clear()
+        self.assertEqual(self.run_command('list_tabs')['tabs'], [])
+
+    def test_diff_preserves_native_alpha_count_and_absolute_bounds_before_scaling(self):
+        self.node.region = (9, 4, 3, 2)
+        self.node.pixels = bytes([0, 0, 0, 1] + [0] * 16 + [0, 0, 100, 0])
+        layer = {'layer_id': 'target'}
+        def compare(*sources):
+            return self.run_command('diff', diff=list(sources), region=[8, 3, 6, 6], scale=.5)
+        result = compare({}, layer)
+        self.assertEqual((result['changed_pixels'], result['bounds'], result['preview_size']), (2, [9, 4, 3, 2], [3, 3]))
+        same = compare(layer, layer)
+        self.assertEqual((same['changed_pixels'], same['bounds']), (0, None))
+        self.assertIn('error', compare({}, {'frame': True}))
+        self.assertIn('error', compare({}, {'layer_id': 'target', 'reference': 'test.png'}))
+        self.assertIn('error', self.run_command('diff', diff=[{}, {}], region=[159, 99, 2, 1]))
+        self.assertIn('error', self.run_command('batch', commands=[{'action': 'list_tabs'}]))
     def test_draw_maps_preview_back_to_original_pixels_and_keeps_trial_separate(self):
         from PyQt5.QtGui import QImage
         command = compiler.prepare({"action": "draw", "params": {
