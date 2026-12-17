@@ -114,7 +114,7 @@ For Claude Desktop or another stdio MCP client, pass the absolute executable pat
 
 The server communicates with the plugin using `POST /` and
 `{"action": "stroke", "params": {...}}`. `GET /health` and `GET /info` report
-plugin health/version, installation directory and capabilities; the current base plugin version is `0.15.0`.
+plugin health/version, installation directory and capabilities; the current base plugin version is `0.14.0`.
 The HTTP bridge rejects every request carrying an `Origin` header and requires
 `Content-Type: application/json` for command POSTs. Browser access is not supported.
 These restrictions do not authenticate callers: local processes remain
@@ -610,7 +610,11 @@ sRGB (`sRGB-elle-V2-srgbtrc.icc`) RGBA/U8; use `krita_view` for other profiles.
 
 Both client and plugin validate all batch payloads before mutation. Only the plugin schedules incremental execution on Krita's main
 thread. Requests wake the GUI through a queued Qt signal instead of polling.
-Each turn runs one child before yielding, without interleaving other requests.
+Within one request, adjacent strokes with matching brush settings, layer and
+frame can share a temporary brush for a short GUI turn. Each stroke still paints
+separately, with its own progress, cancellation boundary and native undo history.
+Krita gets control back between groups with the original brush restored. Other
+requests never interleave with the active batch.
 An unexpected document, view or layer change stops the batch and reports its
 completed prefix. Individual native paint calls cannot pause and are not split into
 smaller strokes; they can still block the GUI until they finish. Runtime execution
@@ -652,7 +656,7 @@ changed. Pressure operations may need multiple steps. Save checkpoints.
 
 ## Versioning and Releases
 
-The root [`version`](version) file holds a stable SemVer base (`0.15.0`, without a `v` prefix).
+The root [`version`](version) file holds a stable SemVer base (`0.13.0`, without a `v` prefix).
 
 - **`main` (stable releases)**: Pushing to `main` publishes `v<VERSION>` as a
   non-prerelease using `andelf/nightly-release`, as in LavaFishing. Reusing a

@@ -789,10 +789,9 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(command.children[1].params["points"][0], (20, 40, .6))
         queue = bridge.CommandQueue()
         pending = queue.submit(command)
-        queue.process_one(self.executor.begin)
-        self.assertEqual(len(self.node.calls), 1)
-        queue.process_one(self.executor.begin)
-        queue.process_one(self.executor.begin)
+        while pending.state is not bridge.State.COMPLETE:
+            self.assertTrue(queue.process_one(self.executor.begin))
+        self.assertEqual([c[0] for c in self.node.calls], ["path"] + ["line"] * (len(command.children[1].samples) - 1))
         reply = command.response(pending.wait())
         self.assertEqual(reply["completed"], 3)
         self.assertEqual(reply["results"][0][0], 2)
@@ -1241,8 +1240,9 @@ class CommandTests(unittest.TestCase):
         queue, request = self.queued_batch([stroke] * 40)
         queue.process_one(self.executor.begin)
         batch = request.batch
-        for _ in range(39):
-            queue.process_one(self.executor.begin)
+        while request.state is not bridge.State.COMPLETE:
+            self.assertTrue(queue.process_one(self.executor.begin))
+
 
         result = request.wait()
 
@@ -1276,11 +1276,17 @@ class CommandTests(unittest.TestCase):
     def test_batch_failure_retains_full_completed_and_failing_warnings(self):
         stroke = {"action": "stroke", "params": {"points": [[10, 10], [18, 10]], "pressure": .5}}
         queue, request = self.queued_batch([stroke, stroke])
-        queue.process_one(self.executor.begin)
-        completed = dict(request.batch.results[0])
-        self.node.fail_paint = True
+        native = self.node.paintLine
+        def paint(*args):
+            if len(self.node.calls) == len(request.command.children[0].samples) - 1:
+                raise RuntimeError("second stroke failed")
+            native(*args)
 
-        queue.process_one(self.executor.begin)
+        completed = self.executor.execute(stroke)
+        self.node.calls.clear()
+        with patch.object(self.node, "paintLine", side_effect=paint):
+            while request.state is not bridge.State.COMPLETE:
+                self.assertTrue(queue.process_one(self.executor.begin))
 
         result = request.wait()
         self.assertEqual(result["results"], [completed])
@@ -1322,7 +1328,103 @@ class CommandTests(unittest.TestCase):
         request = queue.submit(compiler.prepare({"action": "batch", "params": {"commands": children}}))
         return queue, request
 
-    def test_batch_yields_one_whole_child_per_tick_without_interleaving(self):
+    def test_stroke_run_preserves_order_separate_paths_and_gui_state(self):
+        view = self.app.view
+        other = SimpleNamespace(name=lambda: "Other")
+        active = self.run_command("create_layer")["layer_id"]
+        args = {"preset": "Other", "layer_id": "target", "preserve_alpha": True, "size": 7, "color": "red"}
+        paths = [[[0, y], [12, y]] for y in (1, 2, 3)]
+        strokes = [{"action": "stroke", "params": dict(args, paths=paths)},
+                   {"action": "stroke", "params": dict(args, points=paths[0], color="green", preserve_alpha=False)},
+                   {"action": "get_current_brush"},
+                   {"action": "stroke", "params": dict(args, points=paths[1])}]
+        with patch.object(commands, "monotonic", return_value=0), \
+             patch.object(self.app, "resources", return_value={"Other": other}), \
+             patch.object(view, "setCurrentBrushPreset", wraps=view.setCurrentBrushPreset) as switch:
+            queue, request = self.queued_batch(strokes)
+            queue.process_one(self.executor.begin)
+            self.assertEqual((request.completed, len(self.node.calls)), (3, 3))
+            self.assertEqual([c.args[0].name() for c in switch.call_args_list], ["Other", "Basic"])
+            self.assertEqual((view.size, view.foreground, self.node.alpha), (12, QColor("blue"), False))
+            self.assertEqual(self.document.activeNode().uid, active)
+            while request.state is not bridge.State.COMPLETE:
+                self.assertTrue(queue.process_one(self.executor.begin))
+        self.assertEqual([c[1].currentPosition().y() for c in self.node.calls], [1, 2, 3, 1, 2])
+        self.assertEqual([c[4] for c in self.node.calls], [True, True, True, False, True])
+        self.assertEqual(self.node.calls[3][7], QColor("green").getRgb())
+        result = request.wait()
+        self.assertEqual(result["results"][4]["preset"], "Basic")
+        self.assertEqual([r["native_calls"] for r in result["results"] if "native_calls" in r], [1] * 5)
+
+    def test_stroke_run_cancellation_finishes_current_path_and_restores_brush(self):
+        raw = {"action": "draw", "params": {"code": "repeat 5 1 1 M0 0 L8 8", "preview": False,
+                                             "size": 31, "color": "#ff0000", "result_mode": "full"}}
+        command = compiler.prepare(raw)
+        queue = bridge.CommandQueue()
+        request = queue.submit(command, plan=command.plan(raw))
+        other = queue.submit(compiler.prepare({"action": "clear"}))
+        seen = []
+        native = self.node.paintPath
+        def paint(*args):
+            seen.append(request.snapshot()["completed_count"])
+            native(*args)
+            if len(seen) == 2:
+                request.cancel()
+
+        with patch.object(self.node, "paintPath", side_effect=paint), patch.object(commands, "monotonic", return_value=0):
+            queue.process_one(self.executor.begin)
+        result = request.snapshot(include_result=True)
+        self.assertEqual((result["state"], result["completed_count"], result["failing_index"]), ("cancelled", 2, 2))
+        self.assertEqual(seen, [0, 1])
+        self.assertEqual((len(result["results"]), len(self.node.calls)), (2, 2))
+        self.assertEqual((self.app.view.size, self.app.view.foreground), (12, QColor("blue")))
+        self.assertEqual(other.state, bridge.State.QUEUED)
+        queue.close()
+
+    def test_stroke_run_yields_and_releases_brush_before_next_turn(self):
+        stroke = {"action": "stroke", "params": {"points": [[1, 2], [4, 5]], "size": 24}}
+        queue, request = self.queued_batch([stroke] * 30)
+        with patch.object(commands, "monotonic", return_value=0):
+            queue.process_one(self.executor.begin)
+        self.assertGreater(request.completed, 1)
+        self.assertLess(request.completed, 30)
+        self.assertEqual(request.completed, len(self.node.calls))
+        self.assertEqual(self.app.view.size, 12)
+        count = request.completed
+        with patch.object(commands, "monotonic", side_effect=[0, 1]):
+            queue.process_one(self.executor.begin)
+        self.assertEqual(len(self.node.calls), count + 1)
+        self.assertEqual(self.app.view.size, 12)
+        queue.close()
+        self.assertEqual(request.wait()["completed_count"], count + 1)
+
+    def test_stroke_run_stops_on_external_focus_change_and_restores_alpha(self):
+        stroke = {"action": "stroke", "params": {"points": [[0, 2], [10, 2]], "size": 8, "preserve_alpha": True}}
+        other = self.document.createNode("other", "paintlayer")
+        native = self.node.paintPath
+        def paint(*args):
+            native(*args)
+            self.document.active = other
+        with patch.object(self.node, "paintPath", side_effect=paint), patch.object(commands, "monotonic", return_value=0):
+            result = self.run_command("batch", commands=[stroke, stroke])
+        self.assertEqual((result["completed_count"], result["failing_index"]), (1, 1))
+        self.assertFalse(result["failing_result"]["execution_started"])
+        self.assertEqual((len(self.node.calls), other.calls), (1, []))
+        self.assertEqual((self.app.view.size, self.node.alpha, self.document.activeNode()), (12, False, other))
+
+    def test_stroke_run_respects_named_context_and_different_targets(self):
+        first = self.run_command("create_layer")["layer_id"]
+        self.run_command("set_brush", context="ink", size=17)
+        def lines(layer):
+            return {"action": "stroke", "params": {"layer_id": layer, "paths": [[[0, 1], [2, 1]], [[0, 2], [2, 2]]]}}
+        result = self.run_command("batch", commands=[lines("target"), lines(first)], context="ink")
+        self.assertEqual(result["completed_count"], 4)
+        self.assertEqual([c[5] for c in self.node.calls], [17, 17])
+        self.assertEqual(self.document.activeNode().uid, first)
+        self.assertEqual([c[5] for c in self.document.activeNode().calls], [17, 17])
+        self.assertEqual(self.app.view.size, 12)
+
+    def test_nonstroke_batch_yields_one_child_per_tick_without_interleaving(self):
         children = [{"action": "set_color", "params": {"color": name}} for name in ("red", "green", "blue")]
         queue, request = self.queued_batch(children)
         second = queue.submit(compiler.prepare({"action": "set_color", "params": {"color": "yellow"}}))

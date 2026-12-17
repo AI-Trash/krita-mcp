@@ -100,14 +100,26 @@ def apply_brush(app, view, params, restore=None):
 
 
 @contextmanager
-def temporary_brush(app, document, node, view, params):
+def brush_settings(app, node, view, params):
     with ExitStack() as restore:
-        restore.callback(BrushState.capture(view).apply, view)
+        original = BrushState.capture(view)
+        restore.callback(original.apply, view)
         apply_brush(app, view, params, restore)
         if params.get("preserve_alpha") and not node.alphaLocked():
             restore.callback(node.setAlphaLocked, False)
             node.setAlphaLocked(True)
-        try:
-            yield
-        finally:
-            document.waitForDone()
+        yield original
+
+
+@contextmanager
+def finish_stroke(document):
+    try:
+        yield
+    finally:
+        document.waitForDone()
+
+
+@contextmanager
+def temporary_brush(app, document, node, view, params):
+    with brush_settings(app, node, view, params), finish_stroke(document):
+        yield

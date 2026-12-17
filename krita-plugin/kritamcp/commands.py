@@ -7,6 +7,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 import os
+from time import monotonic
 from types import MappingProxyType
 from uuid import uuid4
 from typing import TYPE_CHECKING, Callable, Final, assert_never
@@ -16,7 +17,7 @@ from PyQt5.QtGui import QColor, QImage, QPainter, QPainterPath
 from krita import InfoObject, ManagedColor, Selection
 
 from .bridge import CommandError, Json, Result
-from .brush_state import BrushState, apply_brush, temporary_brush
+from .brush_state import BrushState, apply_brush, brush_settings, finish_stroke, temporary_brush
 from .compiler import (MAPPABLE, PAINT, Action, Command, PathLookup, check_draw_budget, color,
                        prepare, prepare_one, viewport)
 from .rendering import MAX_PIXELS, apply_selection_bgra, build_path, polygon_patch
@@ -30,6 +31,10 @@ def _node_id(node) -> str:
 
 
 SRGB_PROFILE: Final = "sRGB-elle-V2-srgbtrc.icc"
+# Only path construction can vary without reapplying brush or target state.
+_STROKE_GEOMETRY = frozenset(("points", "smooth", "curve", "pressure", "taper_start", "taper_end"))
+_STROKE_TURN_SECONDS = .05
+_STROKES_PER_TURN = 8
 UNDO_STEPS_NOTE: Final = "undo_steps is an expected maximum based on completed native calls, not observed history; no-op paths and integer rounding can produce fewer undo entries"
 
 
@@ -88,18 +93,42 @@ class BatchExecution:
         return self.failure({"error": "Bridge is shutting down; batch stopped before next command",
                              "execution_started": False, "outcome_uncertain": False, "retry_safe": True})
 
-    def step(self, checkpoint: Callable[[], None]) -> Result | None:
+    def child(self) -> Command:
         child = self.children[len(self.results)]
         if self.command.context != "default":
             child = replace(child, context=self.command.context)
+        if self.aliases:
+            from .coordinates import resolve
+            params = resolve(child.params, self.aliases)
+            if params is not child.params:
+                child = replace(child, params=MappingProxyType(params))
+        return child
+
+    def advance_stroke(self, result: Result) -> bool:
+        """The last child of a turn is committed by step, after GUI restoration."""
+        index = len(self.results) + 1
+        if index >= self.turn_end or monotonic() >= self.deadline:
+            return False
+        current, following = self.children[index - 1], self.children[index]
+        if (following.action is not Action.STROKE or current.space != following.space
+                or current.sizes != following.sizes or current.use_defaults != following.use_defaults):
+            return False
+        if any(following.params[k] != v for k, v in current.params.items() if k not in _STROKE_GEOMETRY):
+            return False
+        if not self.advance():
+            return False
+        self.results.append(result)
+        return True
+
+    def step(self, checkpoint: Callable[[], None], advance: Callable[[], bool] = lambda: True) -> Result | None:
+        child = self.child()
+        if child.action is Action.STROKE:
+            self.turn_end = min(len(self.children), len(self.results) + _STROKES_PER_TURN)
+            self.deadline = monotonic() + _STROKE_TURN_SECONDS
+            self.advance = advance
         self.check_request = checkpoint
         self.executor.batch_context = self
         try:
-            if self.aliases:
-                from .coordinates import resolve
-                params = resolve(child.params, self.aliases)
-                if params is not child.params:
-                    child = replace(child, params=MappingProxyType(params))
             result = self.executor.execute(child, self.check)
         finally:
             self.executor.batch_context = None
@@ -231,15 +260,20 @@ class CommandExecutor:
                     "outcome_uncertain": execution_started,
                     "retry_safe": False if execution_started else True}
 
-    def execute_current(self, prepared, checkpoint):
-        bounds = None
+    def _ink_bounds(self, prepared, brush_size=None):
         batch = self.batch_context
         options = batch.command.preview if batch else prepared.preview
         if options and options.get("source") in ("auto", "detail") and prepared.action in PAINT:
             from .preview import ink_bounds
-            bounds = ink_bounds(prepared.params, self.view().brushSize(), batch.ink_bounds if batch else None)
+            if brush_size is None:
+                brush_size = self.view().brushSize()
+            bounds = ink_bounds(prepared.params, brush_size, batch.ink_bounds if batch else None)
             if batch:
                 batch.ink_bounds = bounds
+            return bounds
+
+    def execute_current(self, prepared, checkpoint):
+        bounds = self._ink_bounds(prepared)
         if prepared.action in PAINT and prepared.params["layer_id"] is not None:
             if prepared.params.get("frame") is not None:
                 from .animation import target_frame
@@ -478,10 +512,71 @@ class CommandExecutor:
 
     def native_path(self, document, node, path, params, *, filled=False, outline=True):
         with temporary_brush(self.app, document, node, self.view(), params):
-            node.paintPath(path, "ForegroundColor" if outline else "None", "ForegroundColor" if filled else "None")
+            return self._paint_path(node, path, filled=filled, outline=outline)
+
+    @staticmethod
+    def _paint_path(node, path, *, filled=False, outline=True):
+        node.paintPath(path, "ForegroundColor" if outline else "None", "ForegroundColor" if filled else "None")
         return {"status": "ok", "engine": "native", "mode": "path", "native_calls": 1,
                 "undo_steps": 1, "undo_steps_verified": False, "undo_steps_note": UNDO_STEPS_NOTE,
                 "fidelity_warning": None}
+
+    def stroke(self, command, checkpoint):
+        document = self.document()
+        node = self.paint_layer(document)
+        view = self.view()
+        batch = self.batch_context
+        calls = 0
+        try:
+            with brush_settings(self.app, node, view, command.params) as original:
+                while True:
+                    params = command.params
+                    with finish_stroke(document):
+                        if not command.samples:
+                            path = build_path(params["points"], smooth=params["smooth"], curve=params["curve"])
+                            result = self._paint_path(node, path)
+                        else:
+                            for first, second in zip(command.samples, command.samples[1:]):
+                                checkpoint()
+                                self.check_focus(document, view, (node,))
+                                node.paintLine(QPoint(round(first[0]), round(first[1])), QPoint(round(second[0]), round(second[1])), first[2], second[2], "ForegroundColor")
+                                calls += 1
+                                if calls % 32 == 0:
+                                    document.waitForDone()
+                                    self.check_focus(document, view, (node,))
+                    if command.samples:
+                        self.check_focus(document, view, (node,))
+                        result = {"status": "ok", "engine": "native", "mode": "pressure_segments", "native_calls": calls,
+                                  "undo_steps": calls, "undo_steps_verified": False, "undo_steps_note": UNDO_STEPS_NOTE,
+                                  "fidelity_warning": "Separate native strokes with integer coordinates; not continuous-smudge parity"}
+                    if not batch or not batch.advance_stroke(result):
+                        break
+                    calls = 0
+                    # Stay inside the same named context and paint_target, but validate each new child.
+                    try:
+                        checkpoint()
+                        command = self.resolve_geometry(batch.child(), batch.command.context)
+                        self._ink_bounds(command, original.size)
+                        self.document()
+                        self.paint_layer(document)
+                        if params["layer_id"] is not None:
+                            self.check_unlocked(node)
+                        frame = params["frame"]
+                        if frame is not None and (document.currentTime() != frame or not node.hasKeyframeAtTime(frame)):
+                            raise CommandError("Target frame changed before next stroke")
+                        self.check_focus(document, view, (node,))
+                    except (CommandError, RuntimeError, ValueError, TypeError) as error:
+                        return {"error": str(error), "execution_started": False, "outcome_uncertain": False, "retry_safe": True}
+            if command.samples:
+                self.check_focus(document, view, (node,))
+            return result
+        except (CommandError, RuntimeError, ValueError, TypeError) as error:
+            if not command.samples:
+                raise
+            return {"error": str(error), "engine": "native", "mode": "pressure_segments",
+                    "native_calls": calls, "undo_steps": calls, "undo_steps_verified": False,
+                    "undo_steps_note": UNDO_STEPS_NOTE, "outcome_uncertain": True,
+                    "retry_safe": False, "fidelity_warning": "Earlier segments may remain; failing native call outcome is unverified"}
 
     def generated(self, document, params):
         view = self.view()
@@ -912,31 +1007,7 @@ class CommandExecutor:
                 alpha = pixel[3]
                 return {"status": "ok", "color": f"#{red:02x}{green:02x}{blue:02x}", "r": red, "g": green, "b": blue, "a": alpha}
             case Action.STROKE:
-                document = self.document()
-                node = self.paint_layer(document)
-                if not command.samples:
-                    return self.native_path(document, node, build_path(params["points"], smooth=params["smooth"], curve=params["curve"]), params)
-                calls = 0
-                view = self.view()
-                try:
-                    with temporary_brush(self.app, document, node, view, params):
-                        for first, second in zip(command.samples, command.samples[1:]):
-                            checkpoint()
-                            self.check_focus(document, view, (node,))
-                            node.paintLine(QPoint(round(first[0]), round(first[1])), QPoint(round(second[0]), round(second[1])), first[2], second[2], "ForegroundColor")
-                            calls += 1
-                            if calls % 32 == 0:
-                                document.waitForDone()
-                                self.check_focus(document, view, (node,))
-                    self.check_focus(document, view, (node,))
-                except (CommandError, RuntimeError, ValueError, TypeError) as error:
-                    return {"error": str(error), "engine": "native", "mode": "pressure_segments",
-                            "native_calls": calls, "undo_steps": calls, "undo_steps_verified": False,
-                            "undo_steps_note": UNDO_STEPS_NOTE, "outcome_uncertain": True,
-                            "retry_safe": False, "fidelity_warning": "Earlier segments may remain; failing native call outcome is unverified"}
-                return {"status": "ok", "engine": "native", "mode": "pressure_segments", "native_calls": calls,
-                        "undo_steps": calls, "undo_steps_verified": False, "undo_steps_note": UNDO_STEPS_NOTE,
-                        "fidelity_warning": "Separate native strokes with integer coordinates; not continuous-smudge parity"}
+                return self.stroke(command, checkpoint)
             case Action.FILL_POLYGON | Action.GRADIENT_POLYGON:
                 document = self.document()
                 if command.action is Action.GRADIENT_POLYGON or params["feather"] > 0:

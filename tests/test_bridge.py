@@ -146,7 +146,7 @@ class Steps:
         self.paint = paint
         self.results = []
 
-    def step(self, checkpoint):
+    def step(self, checkpoint, advance):
         if len(self.results) == self.fail:
             return {"error": "paint failed", "failing_index": self.fail,
                     "completed_count": self.fail, "results": self.results, "atomic": False}

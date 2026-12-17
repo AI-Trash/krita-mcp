@@ -85,7 +85,7 @@ var toolCases = map[string]struct {
 	"job":                  {"job", json.RawMessage(`{"operation":"list"}`)},
 }
 
-const defaultReply = `{"status":"ok","plugin":"kritamcp","version":"0.15.0","brushes":["Basic"],"color":"#123456","r":18,"g":52,"b":86,"name":"Art","width":800,"height":600,"path":"/tmp/canvas.png","diff_path":"/tmp/canvas_diff.png"}`
+const defaultReply = `{"status":"ok","plugin":"kritamcp","version":"0.15.1","brushes":["Basic"],"color":"#123456","r":18,"g":52,"b":86,"name":"Art","width":800,"height":600,"path":"/tmp/canvas.png","diff_path":"/tmp/canvas_diff.png"}`
 
 type receivedRequest struct {
 	Method, Path string

@@ -19,7 +19,7 @@ from uuid import uuid4
 
 Json: TypeAlias = str | int | float | bool | None | list["Json"] | dict[str, "Json"]
 Result: TypeAlias = dict[str, Json]
-VERSION: Final = "0.15.0"
+VERSION: Final = "0.15.1"
 _PLUGIN_DIR: Final = str(Path(__file__).absolute().parent)
 MAX_PENDING: Final = 32
 MAX_FINISHED: Final = 128
@@ -29,7 +29,7 @@ _CONTROLS = frozenset(("async", "request_id", "dry_run"))
 
 
 class BatchWork(Protocol):
-    def step(self, checkpoint: Callable[[], None]) -> Result | None: ...
+    def step(self, checkpoint: Callable[[], None], advance: Callable[[], bool]) -> Result | None: ...
     def stop(self) -> Result: ...
 
 
@@ -107,6 +107,14 @@ class Request:
                 else:
                     # A user cancellation never interrupts a native child or its cleanup.
                     self.cancel_requested = True
+
+    def advance(self) -> bool:
+        """Commit an inner step and admit its neighbour under the cancellation lock."""
+        with self.condition:
+            if self.cancel_requested or self.stopping.is_set():
+                return False
+            self.completed += 1
+            return True
 
     def checkpoint(self) -> None:
         if self.stopping.is_set():
@@ -275,7 +283,7 @@ class CommandQueue:
                     if cancel:
                         request.stop_batch()
                         return True
-                    result = request.batch.step(request.checkpoint)
+                    result = request.batch.step(request.checkpoint, request.advance)
                     if result is None:
                         with self.lock:
                             request.completed += 1
